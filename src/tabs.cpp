@@ -729,9 +729,10 @@ void tabOpenStartPage(App& app, HWND hwnd) {
 }
 
 void tabOpenQuickNote(App& app, HWND hwnd) {
-    // The + button behaves like Ctrl+N, in-window: a fresh untitled
-    // quick-note tab straight into the editor; the first Ctrl+S runs the
-    // classic Save As flow and the tab picks up the chosen name
+    // Ctrl+N beside a document, in-window: a fresh untitled quick-note tab
+    // straight into the editor; the first Ctrl+S runs the classic Save As
+    // flow and the tab picks up the chosen name. (The + button opened one
+    // too until it took to opening the start page, #336)
     tabsInit(app);
     syncActiveTab(app);
     parkActiveEditBuffer(app);
@@ -761,11 +762,6 @@ namespace {
 float captionButtonWidth(const App& app) { return dpi(app, 46.0f); }
 // Always-on-top pin, left of the caption buttons
 float pinButtonWidth(const App& app) { return dpi(app, 34.0f); }
-D2D1_RECT_F pinButtonRect(const App& app) {
-    float right = (float)app.width - captionButtonWidth(app) * 3.0f;
-    return D2D1::RectF(right - pinButtonWidth(app), 0.0f, right,
-                       chromeTopHeight(app));
-}
 
 struct StripMetrics {
     float height = 0.0f;
@@ -910,6 +906,12 @@ D2D1_RECT_F captionButtonRect(const App& app, int button) {
     float w = captionButtonWidth(app);
     float right = (float)app.width - w * (2 - button);
     return D2D1::RectF(right - w, 0.0f, right, chromeTopHeight(app));
+}
+
+D2D1_RECT_F pinButtonRect(const App& app) {
+    float right = (float)app.width - captionButtonWidth(app) * 3.0f;
+    return D2D1::RectF(right - pinButtonWidth(app), 0.0f, right,
+                       chromeTopHeight(app));
 }
 
 // Left edge of the caption controls: the pin and the window buttons
@@ -1066,29 +1068,8 @@ void renderTabStrip(App& app) {
 
     // App icon (16px, centered in a 40px cell)
     float iconCell = dpi(app, 40.0f);
-    if (!app.titleIconBitmap && app.wicFactory && app.renderTarget) {
-        HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), L"IDI_ICON1",
-                                       IMAGE_ICON, 32, 32, 0);
-        if (icon) {
-            IWICBitmap* wicBitmap = nullptr;
-            if (SUCCEEDED(app.wicFactory->CreateBitmapFromHICON(
-                    icon, &wicBitmap)) && wicBitmap) {
-                IWICFormatConverter* converter = nullptr;
-                if (SUCCEEDED(app.wicFactory->CreateFormatConverter(
-                        &converter)) && converter) {
-                    if (SUCCEEDED(converter->Initialize(
-                            wicBitmap, GUID_WICPixelFormat32bppPBGRA,
-                            WICBitmapDitherTypeNone, nullptr, 0.0,
-                            WICBitmapPaletteTypeCustom))) {
-                        app.renderTarget->CreateBitmapFromWicBitmap(
-                            converter, nullptr, &app.titleIconBitmap);
-                    }
-                    converter->Release();
-                }
-                wicBitmap->Release();
-            }
-            DestroyIcon(icon);
-        }
+    if (!app.titleIconBitmap && app.renderTarget) {
+        app.titleIconBitmap = createAppIconBitmap(app.renderTarget, 32);
     }
     if (!app.editMode || app.editorReadingPreview) renderAppMenuButtonBackground(app);
     if (app.titleIconBitmap) {
@@ -1119,19 +1100,19 @@ void renderTabStrip(App& app) {
         float labelRight = std::max(textLeft, maxRight - dpi(app, 74.0f));
         if (app.folderBrowserFormat) {
             app.brush->SetColor(muted);
-            app.renderTarget->DrawText(
-                title.c_str(), (UINT32)title.size(), app.folderBrowserFormat,
-                D2D1::RectF(textLeft, centre - dpi(app, 9.0f),
-                            labelRight, stripH),
-                app.brush);
             IDWriteTextLayout* layout = nullptr;
+            const float availW = std::max(1.0f, labelRight - textLeft);
+            const float topY = centre - dpi(app, 9.0f);
             app.dwriteFactory->CreateTextLayout(
                 title.c_str(), (UINT32)title.size(), app.folderBrowserFormat,
-                std::max(1.0f, labelRight - textLeft), stripH, &layout);
+                availW, std::max(1.0f, stripH - topY), &layout);
             if (layout) {
+                app.renderTarget->DrawTextLayout(
+                    D2D1::Point2F(textLeft, topY), layout, app.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 DWRITE_TEXT_METRICS tm{};
                 layout->GetMetrics(&tm);
-                textRight += tm.width;
+                textRight += std::min(tm.width, availW);
                 layout->Release();
             }
         }
@@ -1931,9 +1912,9 @@ bool tabStripMouseDown(App& app, HWND hwnd, int x, int y, bool middle) {
             continue;
         }
         if (hit.index == -2) {
-            // + = new untitled quick-note tab (Ctrl+T still opens the
-            // browser into a new tab for picking an existing file)
-            if (!middle) tabOpenQuickNote(app, hwnd);
+            // + = new tab on the start page, as Ctrl+T: pick a recent
+            // file or press New document there (Ctrl+N for a quick note)
+            if (!middle) tabOpenStartPage(app, hwnd);
             return true;
         }
         if (hit.index == -3) {
@@ -2361,7 +2342,7 @@ void ghostCreate(App& app, const std::wstring& title, int screenX,
                                  FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, DEFAULT_PITCH,
-                                 L"Segoe UI");
+                                 paint::uiFace());
         HGDIOBJ oldFont = SelectObject(memory, font);
         SetBkMode(memory, TRANSPARENT);
         SetTextColor(memory, toColorref(themeUiText(app.theme)));

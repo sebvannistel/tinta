@@ -1,6 +1,8 @@
 #pragma once
 #include "app.h"
+#include "d2d_init.h"
 #include "editor.h"
+#include "gdi_frame1.h"
 #include "tabs.h"
 #include <d2d1_1.h>
 #include <filesystem>
@@ -12,6 +14,10 @@
 // copied to the CPU.
 template <typename Overlay>
 bool saveFramePreview(App& app, const std::filesystem::path& path, Overlay overlay) {
+    if (!app.renderTarget && app.gdiFrame1Active) {
+        return gdiFrame1SavePng(app, path);
+    }
+    if (!app.renderTarget) return false;
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
     if (FAILED(app.renderTarget->QueryInterface(IID_PPV_ARGS(&dc)))) return false;
@@ -88,6 +94,10 @@ bool saveFramePreview(App& app, const std::filesystem::path& path, Overlay overl
     D2D1_MAPPED_RECT mapped{};
     if (!drawn || FAILED(readable->CopyFromBitmap(nullptr, target.Get(), nullptr)) ||
         FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
+        return false;
+    }
+    if (!ensureWic(app)) {
+        readable->Unmap();
         return false;
     }
     ComPtr<IWICBitmap> image;

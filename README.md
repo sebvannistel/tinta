@@ -75,7 +75,7 @@ It's a viewer first: perfect as the double-click default for `.md` and `.mmd` fi
 - **Export as HTML, DOCX, or PDF** - Right-click and pick "Export as..." for a self-contained web page, a Word document that opens natively, or a vector PDF; diagrams and math come along in every format
 - **Pandoc export** - With [pandoc](https://pandoc.org) installed (or pointed at in settings), the editor offers EPUB, OpenDocument, PowerPoint, RTF and LaTeX too; rich formats convert from Tinta's own HTML export so diagrams and math survive as vector graphics
 - **Sheets** - An infinite canvas of notes, made from the start page (S), where a Sheet tour shows the moves: cards are Markdown files in the sheet's folder, joined by arrows and gathered in groups, zoomed from titles down to the rendered note. Arrow keys walk between cards and Tab grows a mind map; links written in the notes show as ghost lines; a group can be a lane that writes `status:` into the notes dropped in it; the sheet compiles into one document, presents along its arrows, tidies itself, and turns a pasted Mermaid flowchart into cards. A `.smd` is readable Markdown with a JSON Canvas block, and Obsidian `.canvas` files open too. See [Sheets](docs/sheets.md)
-- **Start page** - Bare launches land on a launcher with recent files, quick actions labeled with your actual key bindings, and built-in guides; closing the last tab returns there, and Ctrl+T opens it as a new tab
+- **Start page** - Bare launches land on a launcher with recent files, quick actions labeled with your actual key bindings, and built-in guides; closing the last tab returns there, and Ctrl+T or the + button opens it as a new tab
 - **Review annotations** - Select text and press `A` to attach a note, stored as an invisible HTML comment in the file itself. Annotated passages get a tint and a marker rail beside the scrollbar; hover previews, click edits, and a copy-for-agent button turns the whole review into a paste-ready task list for any coding agent - as the agent fixes items and deletes the comments, the marks vanish live
 - **File references** - Plain-text paths like `docs/plan.md` become real links: live targets open as tabs, missing ones render as faded ghosts. Mouse back/forward (or Alt+arrows) walks your jumps with exact scroll restore
 - **Link peek** - Rest the pointer on a local `.md` or wiki link and the target appears fully rendered in a panel beside it, no tab opened
@@ -196,8 +196,11 @@ margins; `printMarginMm=` takes any value from 5 to 50 for printing and PDF.
 Korean letters, ahead of the ones Tinta falls back to (Microsoft YaHei UI
 first on most systems): a face with lighter bold weights, such as Source Han
 Sans or DengXian, sets bold CJK more evenly. `mathFont=` names one for
-equations, such as Latin Modern Math. Both are read at start, and a face that
-is not installed is passed over.
+equations, such as Latin Modern Math. `uiFont=` names one for the interface
+itself (tabs, menus, panels, Settings, the start page), which is Segoe UI
+otherwise: with a document font of your own in a theme, the window can be
+set in the same face. All three are read at start, and a face that is not
+installed is passed over.
 
 The interface language is available in Settings → General. It follows the
 Windows display language by default, or can be changed explicitly. Transient
