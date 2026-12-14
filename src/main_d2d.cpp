@@ -22,6 +22,7 @@
 #include <functional>
 #include <thread>
 #include "settings.h"
+#include "updates.h"
 #include "selection.h"
 #include "document.h"
 #include "d2d_init.h"
@@ -374,25 +375,6 @@ render_document:
         }
     }
 
-    // Dashed stroke is a factory object: create once, reuse every frame
-    if (!app.dashedStrokeStyle &&
-        std::any_of(
-            app.layoutConnectors.begin(), app.layoutConnectors.end(),
-            [](const App::LayoutConnector& connector) { return connector.dashed; })) {
-        D2D1_STROKE_STYLE_PROPERTIES properties = {
-            D2D1_CAP_STYLE_FLAT,
-            D2D1_CAP_STYLE_FLAT,
-            D2D1_CAP_STYLE_FLAT,
-            D2D1_LINE_JOIN_MITER,
-            10.0f,
-            D2D1_DASH_STYLE_DASH,
-            0.0f,
-        };
-        app.d2dFactory->CreateStrokeStyle(
-            properties, nullptr, 0, &app.dashedStrokeStyle);
-    }
-    ID2D1StrokeStyle* dashedStrokeStyle = app.dashedStrokeStyle;
-
     for (const auto& connector : app.layoutConnectors) {
         if (connector.bounds.bottom < viewportTop - cullMargin ||
             connector.bounds.top > viewportBottom + cullMargin ||
@@ -403,6 +385,7 @@ render_document:
         }
 
         app.brush->SetColor(connector.color);
+        auto* strokeStyle = connector.dashed ? dashedConnectorStyle(app) : nullptr;
         for (size_t i = 1; i < connector.points.size(); i++) {
             const auto& from = connector.points[i - 1];
             const auto& to = connector.points[i];
@@ -410,7 +393,7 @@ render_document:
                 D2D1::Point2F(from.x - app.scrollX, from.y - app.scrollY),
                 D2D1::Point2F(to.x - app.scrollX, to.y - app.scrollY),
                 app.brush, connector.stroke,
-                connector.dashed ? dashedStrokeStyle : nullptr);
+                strokeStyle);
             app.drawCalls++;
         }
 
@@ -621,16 +604,10 @@ render_document:
         app.drawCalls++;
     }
 
-    for (auto& run : app.layoutTextRuns) {
-        if (run.bounds.bottom < viewportTop - cullMargin ||
-            run.bounds.top > viewportBottom + cullMargin) {
-            continue;
-        }
+    drawTextInView(app, viewportTop - cullMargin, viewportBottom + cullMargin, [&](App::LayoutTextRun& run) {
         if (run.bounds.right < viewportLeft - cullMargin ||
-            run.bounds.left > viewportRight + cullMargin) {
-            continue;
-        }
-        run.rested = false;  // drawing shapes it (#340)
+            run.bounds.left > viewportRight + cullMargin) return;
+        app.noteTextDrawn(run);
         app.brush->SetColor(run.color);
         D2D1_POINT_2F drawPos = D2D1::Point2F(run.pos.x - app.scrollX, run.pos.y - app.scrollY);
         if (app.deviceContext) {
@@ -640,7 +617,7 @@ render_document:
             app.renderTarget->DrawTextLayout(drawPos, run.layout, app.brush);
         }
         app.drawCalls++;
-    }
+    });
     // A long document keeps the layouts near the window shaped and lets
     // the rest go (#340): scrolling through it does not add up
     restFarTextLayouts(app);
@@ -1189,26 +1166,6 @@ static bool isStorePackaged() {
            APPMODEL_ERROR_NO_PACKAGE;
 }
 
-static std::string todayString() {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    char buf[16];
-    sprintf_s(buf, _countof(buf), "%04u-%02u-%02u", st.wYear, st.wMonth,
-              st.wDay);
-    return buf;
-}
-
-// "X.Y.Z" newer than the running build?
-static bool isNewerVersion(const std::string& version) {
-    int major = 0, minor = 0, patch = 0;
-    if (sscanf_s(version.c_str(), "%d.%d.%d", &major, &minor, &patch) < 2) {
-        return false;
-    }
-    if (major != TINTA_VERSION_MAJOR) return major > TINTA_VERSION_MAJOR;
-    if (minor != TINTA_VERSION_MINOR) return minor > TINTA_VERSION_MINOR;
-    return patch > TINTA_VERSION_PATCH;
-}
-
 static void updateCheckWorker(HWND hwnd) {
     std::string version;
     HINTERNET session = WinHttpOpen(
@@ -1314,6 +1271,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 y < (float)GetSystemMetrics(SM_CYSIZEFRAME)) {
                 return HTTOP;
             }
+            // Print preview replaces the title strip, including its window
+            // buttons. Only the resize borders above still belong to Windows (#355).
+            if (app->showPrintPreview) return HTCLIENT;
             if (appMenuButtonAt(*app, x, y)) return HTCLIENT;
             int button = captionHitTest(*app, x, y);
             if (button == 1) return HTMINBUTTON;
@@ -1804,7 +1764,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (wParam == TIMER_UPDATE_CHECK && app) {
                 KillTimer(hwnd, TIMER_UPDATE_CHECK);
-                std::thread(updateCheckWorker, hwnd).detach();
+                if (beginUpdateCheck(*app)) std::thread(updateCheckWorker, hwnd).detach();
             }
             if (wParam == TIMER_DRAFT_SAVE && app) {
                 draftsSweep(*app);
@@ -1874,25 +1834,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_APP_UPDATE_CHECK: {
-            // Update worker finished (handler takes ownership). A failed
-            // check does not stamp the day, so it retries next launch.
+            // Always release the worker's result, even if checks were turned off.
             auto* version = (std::string*)lParam;
-            if (app && version && !version->empty()) {
-                app->updateLastCheck = todayString();
-                if (isNewerVersion(*version) &&
-                    *version != app->updateDismissedVersion) {
-                    app->updateVersion = *version;
-                    app->updateAvailable = true;
-                    wchar_t label[96];
-                    swprintf_s(label, _countof(label),
-                               tr(*app, "update.available"),
-                               toWide(*version).c_str());
-                    signalPush(*app, SIG_INFO, SIGI_UPDATE, label, L"",
-                               L"v" + toWide(*version), SIGA_OPEN_RELEASE,
-                               SIGC_DISMISS_UPDATE, false);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            }
+            if (app && version) finishUpdateCheck(*app, *version);
             delete version;
             return 0;
         }
@@ -1984,7 +1928,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 // showWordCount, closeKeepsDrafts and printMarginMm persist
                 // when changed and stay as on disk here, like openInTabs below
                 settings.followSystemTheme = app->followSystemTheme;
-                settings.checkUpdates = app->updateCheckEnabled;
+                // checkUpdates is saved at toggle time. Preserve a change
+                // made in a different window while this one was open.
                 settings.lastUpdateCheck = app->updateLastCheck;
                 settings.dismissedUpdate = app->updateDismissedVersion;
                 settings.folderSearchEnabled = app->folderSearchEnabled;
@@ -2012,6 +1957,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 settings.zenWidthPct = app->zenWidthPct;
                 settings.headingRules = app->headingRules;
                 settings.wrapCode = app->wrapCode;
+                settings.searchNamesOnly = app->searchNamesOnly;
+                settings.escapeToExit = app->escapeToExit;
+                settings.strictLineBreaks = app->strictLineBreaks;
                 settings.middleClickScroll = app->middleClickScroll;
                 settings.foldSections = app->foldSections;
                 settings.foldOnOpen = app->foldOnOpen;
@@ -2091,6 +2039,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     bool forceTabStripArg = false;
     bool forceRegister = false;
     bool cascadeWindow = false;   // offset from the saved position (new-file windows)
+    bool readOnly = false;
     bool startInEditMode = false; // open straight into the editor
     bool quickNote = false;       // Ctrl+N: untitled buffer, no backing file
     std::wstring printPagesDir;   // debug: render print pages as PNGs and exit
@@ -2127,6 +2076,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         } else if (arg == L"--tabbed") {
             // Drag-out satellites keep the tab row even with one tab
             forceTabStripArg = true;
+        } else if (arg == L"--read-only" || arg == L"--readonly") {
+            readOnly = true;
         } else if (arg == L"--edit") {
             startInEditMode = true;
         } else if (arg == L"--new") {
@@ -2154,10 +2105,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         }
     }
 
+    // A viewing window neither joins nor receives tabs from an editable
+    // window. The flag wins over --edit/--new in either order (#346).
+    if (readOnly) startInEditMode = quickNote = false;
+
     // Fast single-instance handoff: a plain file launch joins the existing
     // window as a new tab (Win11 Notepad model) in ~2-3 ms before any
     // theme/i18n/Direct2D setup runs.
-    HWND existingWindow = FindWindowW(L"Tinta", nullptr);
+    HWND existingWindow = readOnly ? nullptr : FindWindowW(L"Tinta", nullptr);
     if (existingWindow && !inputFile.empty() && !quickNote && !cascadeWindow &&
         !forceRegister && printPagesDir.empty() && exportHtmlPath.empty() &&
         exportDocxPath.empty() && exportPdfPath.empty() &&
@@ -2186,6 +2141,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     // Skip compiling Midnight CSS in App's constructor; the real startup theme
     // is selected from savedSettings immediately below.
     App app{App::SkipDefaultTheme{}};
+    app.readOnly = readOnly;
     app.showStats = showStatsArg;
     app.forceTabStrip = forceTabStripArg;
     auto t0 = startupStart;
@@ -2227,6 +2183,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     app.followSystemTheme = savedSettings.followSystemTheme;
 
     // Update check state (the timer arms after the window exists)
+    app.updatesManagedByStore = isStorePackaged();
     app.updateCheckEnabled = savedSettings.checkUpdates;
     app.updateLastCheck = savedSettings.lastUpdateCheck;
     app.updateDismissedVersion = savedSettings.dismissedUpdate;
@@ -2271,6 +2228,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     app.zenWidthPct = savedSettings.zenWidthPct;
     app.headingRules = savedSettings.headingRules;
     app.wrapCode = savedSettings.wrapCode;
+    app.searchNamesOnly = savedSettings.searchNamesOnly;
+    app.escapeToExit = savedSettings.escapeToExit;
+    app.parser.setRelaxedEmphasis(savedSettings.relaxedEmphasis);
+    app.strictLineBreaks = savedSettings.strictLineBreaks;
     app.middleClickScroll = savedSettings.middleClickScroll;
     app.foldSections = savedSettings.foldSections;
     app.foldOnOpen = savedSettings.foldOnOpen;
@@ -2361,7 +2322,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(hInstance, L"IDI_ICON1");
     wc.hIconSm = LoadIconW(hInstance, L"IDI_ICON1");
-    wc.lpszClassName = L"Tinta";
+    wc.lpszClassName = readOnly ? L"TintaReadOnly" : L"Tinta";
     RegisterClassExW(&wc);
 
     // Validate the saved window position against the monitors that exist
@@ -2404,11 +2365,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     // Only the primary window persists and restores the tab session;
     // deliberate offshoots (new-note windows, drag-outs) are satellites
-    app.sessionOwner = !cascadeWindow && !quickNote;
+    app.sessionOwner = !readOnly && !cascadeWindow && !quickNote;
 
     app.hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES,
-        L"Tinta",
+        wc.lpszClassName,
         L"Tinta",
         WS_OVERLAPPEDWINDOW,
         windowX, windowY,
@@ -2520,7 +2481,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     // back, beside the file the launch was given (#323).
     // When launching an explicit inputFile, defer session tab disk checks until
     // after Frame 1 so offline/slow previous tabs cannot stall opening the file.
-    bool restoreSession = !quickNote && !cascadeWindow && !startInEditMode &&
+    bool restoreSession = app.sessionOwner && !startInEditMode &&
                           printPagesDir.empty() && savedSettings.openInTabs &&
                           !savedSettings.sessionTabs.empty();
     bool deferSessionSeed = restoreSession && !inputFile.empty();
@@ -2729,17 +2690,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         }
     }
 
-    // Update check: portable builds only, at most once a day, and only
-    // long after startup has finished (10 s timer arms a worker thread)
-    if (app.updateCheckEnabled && !isStorePackaged() &&
-        app.updateLastCheck != todayString()) {
-        SetTimer(app.hwnd, TIMER_UPDATE_CHECK, 10000, nullptr);
-    }
+    scheduleUpdateCheck(app);
 
     // Draft autosave sweep (crash recovery), and the offer to restore
     // whatever a crashed instance left behind
-    SetTimer(app.hwnd, TIMER_DRAFT_SAVE, DRAFT_SAVE_INTERVAL_MS, nullptr);
-    draftsScanForRecovery(app);
+    if (!readOnly) {
+        SetTimer(app.hwnd, TIMER_DRAFT_SAVE, DRAFT_SAVE_INTERVAL_MS, nullptr);
+        draftsScanForRecovery(app);
+    }
 
     app.metrics.totalStartupUs = usElapsed(startupStart);
 
