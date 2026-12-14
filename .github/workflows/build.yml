@@ -55,31 +55,21 @@ jobs:
             - Portable: download `tinta.exe` below and run it (SmartScreen may ask: "More info", then "Run anyway")
             - Optionally run `tinta.exe /register` to register Markdown, Mermaid and PlantUML files
 
-            **Tinta is now even faster.** An everyday file is on screen in about two thirds of the time, and a very long table or code block several times sooner:
-
-            | Document | v4.1.3 | v4.1.4 | Faster |
-            | --- | ---: | ---: | ---: |
-            | Start page | 92 ms | 62 ms | 1.5x |
-            | Small Markdown file | 96 ms | 59 ms | 1.6x |
-            | Tinta's README | 94 ms | 62 ms | 1.5x |
-            | 10,000 paragraphs | 253 ms | 104 ms | 2.4x |
-            | A table of 4,000 rows | 545 ms | 175 ms | 3.1x |
-            | A code block of 10,000 lines | 447 ms | 65 ms | 6.9x |
-
-            From the start of the process to the first frame drawn, median of 11 launches on one machine. Special thanks to Gemini Neon for the amazing optimization work (#344).
-
-            Long documents also take far less memory, the HTML export colours code, and `uiFont=` sets the interface's font. For citations, papers and themes in CSS, new in 4.1, see the [v4.1.0 notes](https://github.com/oipoistar/tinta/releases/tag/v4.1.0).
+            **Large tables open faster, long documents use less memory, and Contents lands on the heading you chose.**
 
             ### Added
-            - `uiFont=` in `settings.ini` names an installed font for the interface's own text: tabs, menus, panels, Settings and the start page. It is read at start, and a font that has Chinese, Japanese or Korean draws the interface's too. Suggested by @Maybe12333 (#343)
+            - Find shortcuts, settings and examples in the new [Tinta manual](https://github.com/oipoistar/tinta/blob/v4.2.1/MANUAL.md).
 
             ### Changed
-            - A faster start, as in the table above: fewer system libraries load before the window is up, passes over things a document does not hold are skipped, a long table or code block is laid out from the part the window shows, and the build is compiled with whole-program optimisation. (#344)
-            - A long document takes far less memory: a file of 12,000 short sections held 2 GB and holds 265 MB. Text far from the window lets its shaped layout go until it is scrolled to or printed. Reported by @ZhiShan-zh (#340)
-            - The + button at the end of the tab strip opens the start page in a new tab, as Ctrl+T does; Ctrl+N, or New document on the start page, starts an empty note. By @suhailmahmood (#336, #339)
+            - Large tables open faster. On one Windows PC, the first frame of a 4,000-row table appeared in 116 ms, down from 160 ms in v4.2.0 (median of 21 launches per build). [Table benchmarks](https://github.com/oipoistar/tinta/blob/v4.2.1/tests/reader-performance-validation.md)
+            - Long logs, lists, quotes and code blocks use less memory while opening. In a separate test on the same PC, the reader memory changes reduced peak memory for a 9,500-line log from 331 to 135 MiB (median of three launches per build). [Memory benchmarks](https://github.com/oipoistar/tinta/blob/v4.2.1/tests/reader-memory-validation.md)
+            - Scrolling through repeated text takes less work. Switching to a small note releases unused space from the previous document.
 
             ### Fixed
-            - The HTML export colours code as the page does, under built-in themes and your own; a code block was written in one colour. Reported by @fuba82 (#341)
+            - Click anywhere on the paper size and orientation buttons in Print / PDF, including the labels. Reported by @Ishmaeel (#355)
+            - After editing a search match, press Esc to close Find or Replace and keep typing where you left off. Requested by @a86022 (#356)
+            - Selecting a heading in Contents now jumps to the right place when the panel closes. Reported by @a86022 (#357)
+            - Nested Mermaid flowcharts keep group titles and link labels clear. Fit keeps the diagram visible in narrow windows, and dashed links print correctly on the first try. Reported by @ttttr885 (#358)
 
             ### What's included
             - Export as HTML, DOCX, or PDF, plus optional Pandoc formats

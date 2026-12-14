@@ -17,6 +17,7 @@
 #include <memory>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <map>
 #include <chrono>
 #include <utility>
@@ -274,6 +275,7 @@ inline D2D1_COLOR_F hexColor(uint32_t hex, float alpha = 1.0f) {
 }
 
 // Forward declare App for dpi() helper
+struct InlineLayoutCache;
 struct App;
 // A sheet open in a tab (sheet_ui.h)
 struct SheetDoc;
@@ -412,6 +414,7 @@ struct Settings {
     // files join the current document's matches
     bool folderSearchEnabled = true;
     bool tabSearchEnabled = true;
+    bool searchNamesOnly = false;  // results panel only (#349)
     // B opens the folder browser with the path box focused (#81)
     bool browserFocusPath = false;
     // Plain file launches join the existing window as a new tab (Win11
@@ -447,6 +450,9 @@ struct Settings {
     // Long lines in code blocks wrap at the block's edge (#324): off, the
     // block grows as wide as its longest line and the page scrolls sideways
     bool wrapCode = true;
+    bool relaxedEmphasis = false;  // opt-in punctuation-adjacent closing stars (#360)
+    bool strictLineBreaks = true;  // join soft breaks in prose (#351)
+    bool escapeToExit = true;      // only the final Escape in reading view (#348)
     bool middleClickScroll = true;  // a middle click scrolls the view towards the pointer (#331)
     // Folding sections in the reading view (#316): the arrows beside
     // headings, and whether documents open with every section folded
@@ -827,6 +833,7 @@ struct App {
         float editorScrollY = 0.0f;
         size_t editorCursor = 0;
         bool wordWrap = true;
+        std::unordered_set<std::string> tocCollapsed;
     };
     std::vector<DocTab> tabs;
     int activeTab = 0;
@@ -874,7 +881,9 @@ struct App {
 
     // Update-available chip (bottom right): non-blocking, once per
     // session, absent entirely for Store installs
+    bool updatesManagedByStore = false;
     bool updateCheckEnabled = true;
+    bool updateCheckRunning = false;
     bool updateAvailable = false;
     bool updateDismissed = false;   // this session
     std::string updateVersion;      // "X.Y.Z" offered by the chip
@@ -1082,7 +1091,9 @@ struct App {
     int readingWidthPct = 100;  // mirrors Settings (#82); 100 = full width
     int zenWidthPct = 60;
     bool headingRules = true;   // mirrors Settings (#154)
-    bool wrapCode = true;       // mirrors Settings (#324)
+    bool wrapCode = true;
+    bool strictLineBreaks = true;  // join soft breaks in prose (#351)
+    bool escapeToExit = true;
     bool middleClickScroll = true;  // mirrors Settings (#331)
     // Folding sections (#316), mirroring Settings: the arrows beside
     // headings, and documents opening with every section folded
@@ -1547,6 +1558,7 @@ struct App {
     // thread while the panel is up (#246)
     bool folderSearchEnabled = true;
     bool tabSearchEnabled = true;
+    bool searchNamesOnly = false;  // results panel only (#349)
     bool folderSearchPending = false;  // waiting on the debounce or the scan
     // B opens the folder browser with the path box focused (#81)
     bool browserFocusPath = false;
@@ -1644,6 +1656,9 @@ struct App {
         // (render.h, restTextLayouts); or one that cannot have a twin
         bool rested = false;
         bool pinned = false;
+        // For an immutable inline segment, the original text is already in
+        // docText. Its layout can include spaces beyond the final word rect.
+        UINT32 inlineLength = 0;
     };
     struct LayoutRect {
         D2D1_RECT_F rect{};
@@ -1704,6 +1719,19 @@ struct App {
     // preview split drag) triggers a relayout in the render loop
     float lastViewportWidth = -1.0f;
     std::vector<LayoutTextRun> layoutTextRuns;
+    // Consecutive groups, in paint order. Table cells need not be sorted by Y.
+    struct TextBand { float top, bottom; };
+    static constexpr size_t textBandSize = 128;
+    std::vector<TextBand> textBands;
+    // Runs already rested or pinned by restTextLayouts. Drawing a rested
+    // run puts it back against the budget without recounting the whole page.
+    size_t inactiveTextRuns = 0;
+    void noteTextDrawn(LayoutTextRun& run) {
+        if (run.rested) {
+            run.rested = false;
+            --inactiveTextRuns;
+        }
+    }
     std::vector<LayoutRect> layoutRects;
     std::vector<LayoutLine> layoutLines;
     std::vector<LayoutShape> layoutShapes;
@@ -1723,6 +1751,7 @@ struct App {
     // layout last looked. About 19 KB a layout in the body face: 80 MB
     size_t textLayoutBudget = 4096;
     size_t textRunsAtLastRest = 0;
+    std::shared_ptr<InlineLayoutCache> inlineLayouts;
     // Active intra-block continuation state for huge code blocks / tables
     std::shared_ptr<void> pendingLayoutBlock;
 
@@ -1788,6 +1817,7 @@ struct App {
     // Close cross and pin on the floating Contents card (t13/#156)
     D2D1_RECT_F tocCloseRect{};
     D2D1_RECT_F tocPinRect{};
+    D2D1_RECT_F tocExpandRect{}, tocCollapseRect{};
     D2D1_RECT_F folderPinRect{};  // pin button on the browser card
     // Breadcrumb segments on the browser card: rect -> number of path
     // components the click keeps (refreshed by renderFolderBrowser)
@@ -1959,6 +1989,7 @@ struct App {
     // The view a Markdown file opens in (#322), an OpenMode; held, a file
     // opens in the reading view whatever it says
     int openMode = 0;
+    bool readOnly = false;  // --read-only applies to the whole window, never saved (#346)
     bool openModeHeld = false;
 
     // Soft-wrap metrics: cumulative visual rows before each logical line
@@ -2032,7 +2063,7 @@ struct App {
     std::vector<std::pair<D2D1_RECT_F, int>> searchReplaceHits;
 
     std::unordered_map<std::string, std::string> frontmatterFirstSeen;
-    float frontmatterScroll = 0, frontmatterUiScale = 1;
+    float frontmatterScroll = 0, frontmatterUiScale = 1, frontmatterPreviewMax = 0;
     D2D1_RECT_F frontmatterListRect{}, frontmatterMenuRect{};
     std::vector<D2D1_RECT_F> frontmatterRows;
     int frontmatterDrag = -1, frontmatterDrop = -1, frontmatterMenu = -1;
@@ -2080,9 +2111,12 @@ struct App {
             }
         }
         layoutTextRuns.clear();
+        textBands.clear();
+        inactiveTextRuns = 0;
         layoutRects.clear();
         blockSpans.clear();
         pendingLayoutBlock.reset();
+        inlineLayouts.reset();
         textRunsAtLastRest = 0;
         ++layoutSerial;
         frontmatterOverflow.clear();

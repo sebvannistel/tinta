@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+### Added
+- In reading view, use the mouse Back and Forward buttons or Alt+Left and Alt+Right after following a link within the same document. Suggested by @suhail-enosis ([discussion #338](https://github.com/oipoistar/tinta/discussions/338))
+- Turn off **Check for updates** in Settings → General to stop GitHub checks and clear the update notice. Microsoft Store installations keep using Store updates. Suggested by @triplem-adamknight ([discussion #353](https://github.com/oipoistar/tinta/discussions/353))
+- Turn on **Relaxed emphasis** in Settings → Appearance to read bold and italic text followed immediately by another word, as in `**说明（重要）**正文`. Suggested by @megayu (#360)
+- Choose **Table** in Settings → Frontmatter to see all YAML properties with bold keys, wrapping values and multiline text. Suggested by @megayu (#362)
+- Collapse heading groups in Contents or expand and collapse the whole outline without folding the page. Suggested by @megayu (#363)
+
+### Fixed
+- The mouse wheel switches tabs over empty space in the tab strip. You can still drag the window there. Reported by @megayu (#361)
+- The portable executable now appears as **Tinta** in Task Manager. Reported by @megayu (#365)
+
+## [v4.2.1] - 2026-12-13
+
+Large tables open faster, long documents use less memory, and Contents lands on the heading you chose.
+
+### Added
+- The [Tinta manual](MANUAL.md) brings together keyboard shortcuts, settings and step-by-step guides to reading, editing and exporting.
+
+### Changed
+- Large tables open sooner, and scrolling past repeated text takes less work. On one Windows PC the first frame of a 4,000-row table took 116 ms, down from 160 ms in v4.2.0 (median of 21 launches per build). Large tables and code blocks also use less peak memory while loading. See [measurements and checks](tests/reader-performance-validation.md).
+- Opening long logs, lists and quotes uses less memory. In a separate test on the same PC, peak memory for a 9,500-line log fell from 331 to 135 MiB after the reader memory changes (median of three launches per build). Switching to a small note also releases unused space from the previous document. See [reader memory checks](tests/reader-memory-validation.md).
+
+### Fixed
+- In Print / PDF, the paper size and orientation buttons now respond across the whole button, including the label. Reported by @Ishmaeel (#355)
+- After you click a search match and edit it, Esc closes Find or Replace and leaves you at the edit. Requested by @a86022 (#356)
+- Choosing a heading in Contents now lands on that heading after the panel closes and the text rewraps. Reported by @a86022 (#357)
+- Nested Mermaid flowcharts keep neighbouring groups apart and leave room for connector labels and group titles. Fit keeps the diagram visible in narrow windows. Dashed links also print correctly on the first print. Reported by @ttttr885 (#358)
+
+## [v4.2.0] - 2026-12-12
+
+Read without accidental edits, find files by name and keep list numbers when you copy.
+
+### Added
+- Open a file with `tinta --read-only notes.md` in its own reading window. You can search, copy and print without changing the document, even if files normally open in the editor. Requested by @milnak (#346)
+- Turn off **Exit with Esc** in Settings → General to keep reading after an extra Esc. Esc still dismisses panels, and Q still quits. Requested by @sungnix (#348)
+- Choose **File names only** in the Ctrl+Shift+F panel to filter open tabs and nearby Markdown files without searching their contents. Requested by @ldfheros (#349)
+- Turn off **Strict line breaks** in Settings → Appearance to keep single newlines in the reading view and in HTML and Word exports. Requested by @willtse (#351)
+
+### Fixed
+- Copying a numbered list as plain text keeps the numbers shown on the page, even when every item was written with the same number. Reported by @a86022 (#350)
+- An HTML character reference is the character it stands for. Only `&lt;` `&gt;` `&amp;` `&quot;` and `&nbsp;` were read: `&emsp;`, `&copy;`, `&mdash;`, `&rarr;` and every number (`&#8195;`, `&#x2003;`) stood in the page as written. All of HTML's names are now read, in Markdown text and in raw HTML alike, so a table of contents can be indented with `&emsp;`. A name HTML does not have, inline code and a fenced block stay as written, and a `~`, `=` or `^` written as a number marks nothing. Reported and fixed by @tferi99 (#352, #354)
+
 ### Changed
 - The start page and a document that is only text are on screen 8 to 16 ms sooner: the start page in 52 ms where it took 68, the README in 54 where it took 66. Their first frame is drawn without Direct2D, by DirectWrite into a bitmap that is copied to the window, and Direct2D takes over once the graphics driver is ready or at the first key or click. A document with a picture, a diagram or an emoji starts on Direct2D as before and opens as it did, a picture's about 3 ms later. (#345)
 

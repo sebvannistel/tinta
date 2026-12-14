@@ -4,6 +4,8 @@
 #include "overlays.h"
 #include "settings.h"
 #include "settings_preview.h"
+#include "signals.h"
+#include "updates.h"
 #include "ui_scale.h"
 
 #include <wrl/client.h>
@@ -265,20 +267,29 @@ int runSettingsLayoutTests(const char* fixture) {
     }
 
     // --- Every page, in every language, at two widths, light and dark ---
-    const std::vector<int> pages[3] = {{2, 5, 1}, {5, 2, 2}, {7, 2}};  // #323's row in General, #324's in Appearance, #322's in Editor
+    const std::vector<int> pages[3] = {{4, 5, 1}, {7, 2, 2}, {7, 2}};  // General, Appearance and Editor
     const char* languages[] = {"en", "de", "fr", "it", "ru", "zh", "ja", "ko"};
     int trimmedWide = 0, trimmedNarrow = 0;
     for (const char* language : languages) {
         check(pickLanguage(app, language), std::string("the dropdown picks ") + language);
+        for (const char* key : {"settings.updates", "settings.updates.hint", "settings.relaxed_emphasis",
+                                "settings.relaxed_emphasis.hint", "fm.table", "fm.table_hint",
+                                "toc.expand_all", "toc.collapse_all"})
+            check(languageTranslatesKey(app.currentLanguageIndex, key), std::string(language) + " has " + key);
         for (int theme : {0, 5}) {
             applyTheme(app, theme);
             for (int w : {1050, 650}) {
                 for (int section = 0; section < 3; section++) {
-                    open(app, section, w, 960);  // tall enough for the longest page, Appearance (#324)
+                    open(app, section, w, 1100);  // include stacked controls in longer translations
                     const std::string name = std::string(language) + " page " + std::to_string(section) + " at " +
                                              std::to_string(w) + (theme ? " dark" : " light");
                     check(!draw(app).pixels.empty(), name + ": the dialog draws");
                     structure(app, name, pages[section], true);
+                    if (section == 0) {
+                        auto* toggle = hitOf(app, SET_TOGGLE_UPDATES);
+                        check(toggle && app.settingsRows.size() > 3 && inside(*toggle, app.settingsRows[3].row),
+                              name + ": the update switch sits below Exit with Esc");
+                    }
                     for (const auto& row : app.settingsRows) (w == 1050 ? trimmedWide : trimmedNarrow) += row.titleTrimmed;
                     if (theme == 0 || std::string(language) == "en") {
                         saveSettingsPreview(app, dir / "frames" /
@@ -327,21 +338,40 @@ int runSettingsLayoutTests(const char* fixture) {
               "at 1050 the sections are a rail at the left, a dialog's padding from the page");
         check(about(app.settingsGroupLabels[0].left, app.settingsRows[0].text.left),
               "group labels and the rows' names share one left edge");
-        // The two reading widths, the heading lines, code wrapping (#324) and folding are one group;
+        // The two reading widths, the heading lines, code wrapping, line breaks, emphasis and folding are one group;
         // themes are another
-        check(app.settingsRows[0].group == 0 && app.settingsRows[4].group == 0 && app.settingsRows[5].group == 1 &&
-                  app.settingsRows[6].group == 1 && app.settingsRows[7].group == 2,
+        check(app.settingsRows[0].group == 0 && app.settingsRows[6].group == 0 && app.settingsRows[7].group == 1 &&
+                  app.settingsRows[8].group == 1 && app.settingsRows[9].group == 2,
               "Follow Windows theme and Themes are neighbours in a group of their own");
         const D2D1_RECT_F* follow = hitOf(app, SET_TOGGLE_FOLLOW);
         const D2D1_RECT_F* newTheme = hitOf(app, SET_NEW_THEME);
-        check(follow && newTheme && inside(*follow, app.settingsRows[5].row) && inside(*newTheme, app.settingsRows[6].row),
+        check(follow && newTheme && inside(*follow, app.settingsRows[7].row) && inside(*newTheme, app.settingsRows[8].row),
               "each in its own row");
         check(about(height(app.settingsRows[0].row), (rowTwoLine + sp24) * s) &&
                   about(height(app.settingsRows[2].row), rowTwoLine * s),
               "a slider's row is a two-line row and the slider's line");
-        // Before: eight cards of 58 or 84 with 10 between, 718 in all; a ninth setting since (#324)
-        check(height(panel) / s <= 718.0f + rowTwoLine,
-              "the Appearance page is no taller than it was as eight cards, but for the row added since");
+        const auto* breaks = hitOf(app, SET_TOGGLE_STRICT_BREAKS);
+        check(breaks && app.strictLineBreaks, "the reader starts with strict Markdown breaks");
+        if (breaks) {
+            click(app, *breaks);
+            check(!app.strictLineBreaks && app.layoutDirty, "the switch requests a new layout");
+            click(app, *breaks);
+        }
+        const auto* relaxed = hitOf(app, SET_TOGGLE_RELAXED_EMPHASIS);
+        check(relaxed && !app.parser.relaxedEmphasis() && !loadSettings().relaxedEmphasis,
+              "punctuation-adjacent emphasis starts off");
+        if (relaxed) {
+            const auto prior = app.root;
+            click(app, *relaxed);
+            check(app.root && app.root != prior && app.layoutDirty, "changing emphasis reparses the open document");
+            check(app.parser.relaxedEmphasis() && loadSettings().relaxedEmphasis, "relaxed emphasis persists");
+            click(app, *relaxed);
+        }
+        check(app.settingsScrollMax > 0 && app.settingsViewport.bottom < panel.bottom,
+              "at 900 the longer Appearance page scrolls above the fixed footer");
+        // Three more reading options since the eight original cards (#324, #351, #360).
+        check(height(panel) / s <= 718.0f + 3 * rowTwoLine,
+              "the Appearance page is no taller than it was as eight cards, plus the three new rows");
     }
 
     // --- Ink: what explains a setting still reads at 4.5 to 1 ------------
@@ -425,7 +455,7 @@ int runSettingsLayoutTests(const char* fixture) {
 
         // The window made taller under a scrolled page: the page is back in its room
         for (int i = 0; i < 40; i++) handleMouseWheel(app, app.hwnd, MAKEWPARAM(0, (WORD)(short)-WHEEL_DELTA), over);
-        app.height = 900;
+        app.height = 1000;
         draw(app);
         check(app.settingsScroll == 0.0f && app.settingsScrollMax == 0.0f &&
                   about(app.settingsRows.front().row.top, app.settingsViewport.top + (16.0f + sp8) * s),
@@ -443,6 +473,64 @@ int runSettingsLayoutTests(const char* fixture) {
         draw(app);
         handleMouseWheel(app, app.hwnd, MAKEWPARAM(0, (WORD)(short)-WHEEL_DELTA), over);
         check(app.settingsScrollMax == 0.0f && app.settingsScroll == 0.0f, "a page that fits does not move");
+        const auto* exit = hitOf(app, SET_TOGGLE_ESCAPE_EXIT);
+        check(exit && app.escapeToExit, "Esc exits by default and the switch is reachable");
+        if (exit) {
+            click(app, *exit);
+            check(!app.escapeToExit, "Esc exit can be turned off");
+            click(app, *exit);
+        }
+    }
+
+    // Update checks (#353). Feed the same completion handler as the real
+    // worker, without starting a thread or making a network request.
+    {
+        app.updateCheckEnabled = loadSettings().checkUpdates;
+        check(!app.updateCheckEnabled && Settings{}.checkUpdates, "portable opt-out and default opt-in");
+        auto toggle = [&] {
+            open(app, 0, 650, 900);
+            draw(app);
+            auto* box = hitOf(app, SET_TOGGLE_UPDATES);
+            check(box != nullptr, "General exposes Check for updates");
+            if (box) click(app, *box);
+        };
+        toggle();
+        check(app.updateCheckEnabled && loadSettings().checkUpdates, "a click persists opt-in immediately");
+        check(beginUpdateCheck(app) && !beginUpdateCheck(app), "only one check can be in flight");
+        toggle();
+        check(!app.updateCheckEnabled && !loadSettings().checkUpdates, "opt-out persists without closing Tinta");
+        finishUpdateCheck(app, "999.0.0");
+        check(!app.updateCheckRunning && !app.updateAvailable && app.updateLastCheck.empty() &&
+              app.signalChips.empty() && !beginUpdateCheck(app), "late results and queued timers stay quiet");
+        toggle();
+        check(beginUpdateCheck(app), "re-enabling permits a check");
+        finishUpdateCheck(app, "");
+        check(app.updateLastCheck.empty() && beginUpdateCheck(app), "a failed response leaves the day open");
+        signalSetNotifications(app, false);
+        signalPush(app, SIG_INFO, SIGI_WARNING, L"Routine information");
+        check(app.signalChips.empty(), "muting notifications suppresses routine information");
+        finishUpdateCheck(app, "999.0.0");
+        check(app.updateAvailable && app.signalChips.size() == 1 && !app.updateLastCheck.empty() &&
+              !beginUpdateCheck(app), "one update alert even with general notifications muted, and no second check today");
+        signalSetNotifications(app, true);
+        signalPush(app, SIG_WARN, SIGI_WARNING, L"Keep this warning");
+        toggle();
+        check(!app.updateAvailable && app.updateVersion.empty() && app.updateDismissedVersion.empty() &&
+              app.signalChips.size() == 1 && app.signalChips.front().severity == SIG_WARN,
+              "turning off removes only the update notice without dismissing a version");
+        app.signalChips.clear();
+        app.updateCheckEnabled = true; // an older window has a stale preference
+        app.updateLastCheck.clear();
+        check(!beginUpdateCheck(app), "a second window respects the opt-out on disk");
+        app.updatesManagedByStore = true;
+        open(app, 0, 1050, 900);
+        draw(app);
+        structure(app, "Store", {3, 5, 1}, true);
+        check(!hitOf(app, SET_TOGGLE_UPDATES), "the Store page omits the switch and its row");
+        setUpdateChecks(app, true);
+        check(!loadSettings().checkUpdates && !beginUpdateCheck(app), "the Store leaves the setting alone");
+        app.updatesManagedByStore = false;
+        app.updateCheckEnabled = false;
     }
 
     // --- Narrow: sections across the top, a wide control under its label -
@@ -462,13 +550,13 @@ int runSettingsLayoutTests(const char* fixture) {
         open(app, 1, 430, 1100);
         draw(app);
         structure(app, "at 430", pages[1], false);
-        const auto& themes = app.settingsRows[6];
+        const auto& themes = app.settingsRows[8];
         check(themes.stacked && about(height(themes.row), (rowTwoLine + controlBox + sp8) * s) &&
                   themes.control.top >= themes.text.bottom && about(themes.control.left, themes.text.left),
               "at 430 the four theme buttons go under their label, on its left edge");
         const D2D1_RECT_F* newTheme = hitOf(app, SET_NEW_THEME);
         check(newTheme && inside(*newTheme, themes.row), "and stay inside their row");
-        check(!app.settingsRows[5].stacked && !app.settingsRows[3].stacked && !app.settingsRows[2].stacked,
+        check(!app.settingsRows[7].stacked && !app.settingsRows[3].stacked && !app.settingsRows[2].stacked,
               "a switch stays beside its label");
         saveSettingsPreview(app, dir / "frames" / "narrow-430.png");
     }

@@ -21,6 +21,7 @@
 #include "search_panel.h"
 #include "d2d_init.h"
 #include "settings.h"
+#include "updates.h"
 #include "render.h"
 #include "overlays.h"
 #include "sidepanels.h"
@@ -176,6 +177,8 @@ static void setTocCursor(App& app, float x, float y) {
     // controls get the hand as well
     if (cursorPointInRect(x, y, app.tocPinRect) ||
         cursorPointInRect(x, y, app.tocCloseRect) ||
+        cursorPointInRect(x, y, app.tocExpandRect) ||
+        cursorPointInRect(x, y, app.tocCollapseRect) ||
         tocItemIndexAt(app, x, y) >= 0) {
         SetCursor(cursorHand);
         return;
@@ -386,6 +389,7 @@ static void launchDocumentWindow(const std::wstring& fullPath) {
 // N key / context menu: open the folder browser with the new-file naming
 // row already active
 static void startNewFileFlow(App& app, HWND hwnd) {
+    if (app.readOnly) return;
     if (!app.showFolderBrowser) {
         app.showFolderBrowser = true;
         app.folderBrowserAnimation = 0;
@@ -500,6 +504,7 @@ static void commitFolderBrowserPath(App& app) {
 // Enter in the naming box: creates the file/folder in the browsed directory.
 // A new folder is entered; a new file opens straight into edit mode.
 static void commitFolderBrowserNaming(App& app) {
+    if (app.readOnly) return;
     std::wstring name = cleanPathInput(app.folderBrowserInput);
     if (name.empty()) {
         closeFolderBrowserInput(app);
@@ -943,6 +948,9 @@ static void settingsAction(App& app, HWND hwnd, int action) {
             app.reopenTabs = !app.reopenTabs;
             persistReopenTabs(app);
             break;
+        case SET_TOGGLE_UPDATES:
+            setUpdateChecks(app, !app.updateCheckEnabled);
+            break;
         case SET_TOGGLE_NOTIFICATIONS: {
             // Persisted now and left as on disk at exit, like openInTabs:
             // other windows read it when they start (#273)
@@ -1000,6 +1008,31 @@ static void settingsAction(App& app, HWND hwnd, int action) {
             app.headingRules = !app.headingRules;
             // Layout shifts (the rule adds height), so a repaint alone
             // is not enough
+            app.layoutDirty = true;
+            break;
+        case SET_TOGGLE_ESCAPE_EXIT:
+            app.escapeToExit = !app.escapeToExit;
+            break;
+        case SET_TOGGLE_RELAXED_EMPHASIS: {
+            const bool enabled = !app.parser.relaxedEmphasis();
+            app.parser.setRelaxedEmphasis(enabled);
+            if (app.editMode) {
+                editorReparse(app, true);
+            } else if (app.root && !app.sourceText.empty() && !sheetActive(app)) {
+                auto result = parseDocument(app.parser, app.sourceText, app.currentFile);
+                if (result.success) {
+                    app.root = result.root;
+                    app.parseTimeUs = result.parseTimeUs;
+                    app.layoutDirty = true;
+                }
+            }
+            auto settings = loadSettings();
+            settings.relaxedEmphasis = enabled;
+            saveSettings(settings);
+            break;
+        }
+        case SET_TOGGLE_STRICT_BREAKS:
+            app.strictLineBreaks = !app.strictLineBreaks;
             app.layoutDirty = true;
             break;
         case SET_TOGGLE_WRAPCODE:
@@ -1101,7 +1134,7 @@ static void settingsAction(App& app, HWND hwnd, int action) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-void handleMouseWheel(App& app, HWND hwnd, WPARAM wParam, LPARAM) {
+void handleMouseWheel(App& app, HWND hwnd, WPARAM wParam, LPARAM lParam) {
     tabHoverCardDismiss(app, hwnd);
     // Lightbox: the wheel zooms the image
     if (app.showLightbox) {
@@ -1175,10 +1208,13 @@ void handleMouseWheel(App& app, HWND hwnd, WPARAM wParam, LPARAM) {
     // ends, as a turn down moves right (#272). Ctrl+wheel still zooms. A
     // touchpad's small deltas add up to a notch per tab, and a pause or a
     // change of direction starts the count afresh.
+    // Empty strip space is HTCAPTION for dragging. The last client
+    // mouse move can be elsewhere, or cleared by WM_MOUSELEAVE (#361).
+    POINT wheel{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
     if (!ctrl && !app.showTabSwitcher && !app.showHelp && app.tabs.size() > 1 &&
-        tabStripVisible(app) && app.mouseY >= 0 && (float)app.mouseY < chromeTopHeight(app) &&
-        (float)app.mouseX >= appMenuButtonRect(app).right &&
-        (float)app.mouseX < captionIslandLeft(app)) {
+        tabStripVisible(app) && ScreenToClient(hwnd, &wheel) &&
+        wheel.y >= 0 && wheel.y < chromeTopHeight(app) &&
+        wheel.x >= appMenuButtonRect(app).right && wheel.x < captionIslandLeft(app)) {
         if (!menuWasOpen) {
             const auto now = std::chrono::steady_clock::now();
             if (now - app.tabWheelLast > std::chrono::milliseconds(400) ||
@@ -1468,6 +1504,11 @@ void handleMouseMove(App& app, HWND hwnd, LPARAM lParam) {
     bool mouseMoved = app.mouseX != GET_X_LPARAM(lParam) || app.mouseY != GET_Y_LPARAM(lParam);
     app.mouseX = GET_X_LPARAM(lParam);
     app.mouseY = GET_Y_LPARAM(lParam);
+    // The preview header covers the menu and tab strip (#355).
+    if (app.showPrintPreview) {
+        setPrintPreviewCursor(app, (float)app.mouseX, (float)app.mouseY);
+        return;
+    }
     // An open text menu lights its rows and has the arrow wherever the pointer goes
     if (liveMenuMouseMove(app, hwnd, app.mouseX, app.mouseY) ||
         (sheetActive(app) && sheetTextMenuMouseMove(app, hwnd, app.mouseX, app.mouseY))) {
@@ -1588,13 +1629,6 @@ void handleMouseMove(App& app, HWND hwnd, LPARAM lParam) {
             SetCursor(cursorHand);
             return;
         }
-    }
-
-    // Print preview: no hover states; document hit-testing below would run
-    // against print-layout coordinates anyway
-    if (app.showPrintPreview) {
-        setPrintPreviewCursor(app, (float)app.mouseX, (float)app.mouseY);
-        return;
     }
 
     // Modal overlays own the cursor while open. Their hit rectangles are
@@ -2059,6 +2093,7 @@ static void closeSearchIfOpen(App& app) {
 }
 
 static void invokeContextMenuAction(App& app, HWND hwnd, int item) {
+    if (app.readOnly && !contextMenuItemEnabled(app, item)) return;
     switch (item) {
         case CTX_COPY:
             if (app.hasSelection && app.selAnchor != app.selFocus) {
@@ -2297,6 +2332,8 @@ static void toggleApplicationMenu(App& app, HWND hwnd, bool keyboard = false) {
 void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
     // A fresh press is a new gesture, even if a cancelled drag released elsewhere.
     app.swallowNextMouseUp = false;
+    // Preview controls act on release. No hidden tab may take the press (#355).
+    if (app.showPrintPreview) return;
     // A click elsewhere puts the go-to-line prompt away (#276); one on the
     // prompt keeps it open and stays out of the text beneath (#282)
     if (app.gotoLineOpen) {
@@ -2357,7 +2394,7 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
     }
 
 
-    // Title-bar tab strip and its switcher sit above every overlay
+    // Title-bar tab strip and its switcher
     {
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
@@ -2429,9 +2466,6 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
     // Create-missing-reference dialog: buttons act on the release; the
     // press must not start a document selection underneath it
     if (app.createRefPending) return;
-
-    // Print preview: controls act on the release
-    if (app.showPrintPreview) return;
 
     // Annotation editor is modal: buttons act, outside dismisses (#126)
     if (app.annotEditorOpen && !app.editMode) {
@@ -2843,9 +2877,10 @@ static std::wstring wikiLinkPath(const App& app, const std::string& target) {
 
 // Link jumps remember where they came from so mouse-back (XBUTTON1) can
 // return to the same document and position
-static void navRecordJump(App& app, const std::string& fromPath,
-                          float fromScroll) {
+void navRecordJump(App& app, const std::string& fromPath, float fromScroll) {
     if (fromPath.empty()) return;
+    // A link to the current position must not discard Forward (#338).
+    if (fromScroll == app.scrollY && _stricmp(fromPath.c_str(), app.currentFile.c_str()) == 0) return;
     app.navBack.push_back({fromPath, fromScroll});
     if (app.navBack.size() > 64) app.navBack.erase(app.navBack.begin());
     app.navForward.clear();
@@ -2993,6 +3028,7 @@ void openFromDocument(App& app, HWND hwnd, const std::string& address, const std
 // A ghost reference: text files can be created on the spot; binary
 // documents need an existing file from their own application.
 static void offerCreateFileRef(App& app, const std::string& url) {
+    if (app.readOnly) return;
     std::string path = qmd::splitLinkTarget(url).path;
     if (qmd::fileRefIsExternal(path)) {
         auto wide = toWide(path);
@@ -3020,13 +3056,13 @@ static bool openFileRefTarget(App& app, HWND hwnd, const std::string& url) {
     const float fromScroll = app.scrollY;
     tabOpenPath(app, hwnd, path, true);
     if (_stricmp(app.currentFile.c_str(), path.c_str()) != 0) return false;
-    if (_stricmp(fromPath.c_str(), path.c_str()) != 0) {
-        navRecordJump(app, fromPath, fromScroll);
-    }
+    const bool changedFile = _stricmp(fromPath.c_str(), path.c_str()) != 0;
+    bool jumped = false;
     if (target.hasFragment) {
         // An existing editor tab can contain headings that are not saved yet.
         if (app.editMode) editorReparse(app, true);
-        if (scrollToHeadingId(app, target.fragment) && app.editMode) {
+        jumped = scrollToHeadingId(app, target.fragment);
+        if (jumped && app.editMode) {
             size_t offset = 0;
             float headingY = 0;
             documentTargetY(app, target.fragment, headingY);
@@ -3037,12 +3073,16 @@ static bool openFileRefTarget(App& app, HWND hwnd, const std::string& url) {
             editorScrollToSourceOffset(app, offset);
         }
     }
+    // "this-file.md#heading" is the same jump as "#heading". A different
+    // file still counts once even if its fragment could not be found.
+    if (changedFile || (jumped && !app.editMode)) navRecordJump(app, fromPath, fromScroll);
     return true;
 }
 
 // Start page actions (design t7). Ids match startPageHitAt: 1 open,
 // 2 new document, 3 browse, 4 clear, 5 shortcuts, 10+i recent, 20+i learn.
 static void startPageInvoke(App& app, HWND hwnd, int id) {
+    if (app.readOnly && (id == 2 || id == 6 || id == 23)) return;
     if (id == 1) {
         openFileDialog(app, hwnd);
     } else if (id == 2) {
@@ -3124,7 +3164,7 @@ static void createRefAction(App& app, HWND hwnd, int action) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
-    if (action == 1 && !app.createRefPath.empty()) {
+    if (!app.readOnly && action == 1 && !app.createRefPath.empty()) {
         std::filesystem::path target(toWide(app.createRefPath));
         std::error_code ec;
         if (target.has_parent_path()) {
@@ -3185,7 +3225,7 @@ void navigateBack(App& app, HWND hwnd) {
     while (!app.navBack.empty()) {
         App::NavEntry entry = app.navBack.back();
         app.navBack.pop_back();
-        App::NavEntry here{app.currentFile, app.scrollY};
+        App::NavEntry here{app.currentFile, readingPlace(app)};
         if (navOpenEntry(app, hwnd, entry)) {
             if (!here.path.empty()) app.navForward.push_back(here);
             return;
@@ -3198,7 +3238,7 @@ void navigateForward(App& app, HWND hwnd) {
     while (!app.navForward.empty()) {
         App::NavEntry entry = app.navForward.back();
         app.navForward.pop_back();
-        App::NavEntry here{app.currentFile, app.scrollY};
+        App::NavEntry here{app.currentFile, readingPlace(app)};
         if (navOpenEntry(app, hwnd, entry)) {
             if (!here.path.empty()) app.navBack.push_back(here);
             return;
@@ -3208,6 +3248,7 @@ void navigateForward(App& app, HWND hwnd) {
 
 // Task checkbox under the mouse, or nullptr (viewer mode only)
 static const App::TaskRect* taskRectAt(const App& app) {
+    if (app.readOnly) return nullptr;
     if (app.editMode) return nullptr;
     float docX = (app.mouseX - documentViewportX(app)) + app.scrollX;
     float docY = app.mouseY + app.scrollY;
@@ -3225,6 +3266,7 @@ static const App::TaskRect* taskRectAt(const App& app) {
 // raw bytes; the neighbors are verified so a file that changed since the
 // last layout is left alone. The file watcher then reloads the view.
 static void toggleTaskOnDisk(App& app, HWND hwnd, size_t markOffset, bool wasChecked) {
+    if (app.readOnly) return;
     if (app.currentFile.empty()) return;
     std::wstring widePath = toWide(app.currentFile);
     std::ifstream in(widePath, std::ios::binary);
@@ -3383,6 +3425,28 @@ static void toggleFitBlock(App& app, HWND hwnd, unsigned key) {
     }
     app.layoutDirty = true;
     InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+static void jumpFromContents(App& app, size_t index) {
+    // Closing Contents widens the page. Resolve the heading only after
+    // the paragraphs above it have wrapped at the final width (#357).
+    if (!app.tocPinned) {
+        app.showToc = false;
+        app.tocAnimation = 0;
+        app.tocFilter.clear();
+        const float width = documentViewportWidth(app);
+        if (width != app.lastViewportWidth) {
+            app.lastViewportWidth = width;
+            app.layoutDirty = true;
+        }
+    }
+    const float y = headingTargetY(app, index);
+    if (index >= app.headings.size()) return;
+    scrollToHeadingY(app, y);
+    // Keep even the last heading active when the page cannot scroll
+    // far enough to put it at the top. Scrolling hands back to the spy.
+    app.tocSpyOverride = (int)index;
+    app.tocSpyOverrideScroll = app.targetScrollY;
 }
 
 void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
@@ -3767,26 +3831,12 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
                 app.showToc = false;
                 app.tocAnimation = 0;
                 app.tocFilter.clear();
-            } else if (hit >= 0 && hit < (int)app.headings.size()) {
-                // Scroll document to heading
-                ensureLayoutComplete(app);
-                if (hit >= (int)app.headings.size()) {
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return;
-                }
-                scrollToHeadingY(app, headingTargetY(app, (size_t)hit));
-                // The clicked heading is the active one even when the
-                // scroll cannot physically reach it (short documents);
-                // the next real scroll hands back to the spy
-                app.tocSpyOverride = hit;
-                app.tocSpyOverrideScroll = app.targetScrollY;
-
-                // Close TOC - a pinned panel stays for the next jump
-                if (!app.tocPinned) {
-                    app.showToc = false;
-                    app.tocAnimation = 0;
-                    app.tocFilter.clear();
-                }
+            } else if (cursorPointInRect((float)clickX, (float)clickY, app.tocExpandRect)) {
+                tocSetAll(app, false);
+            } else if (cursorPointInRect((float)clickX, (float)clickY, app.tocCollapseRect)) {
+                tocSetAll(app, true);
+            } else if (hit >= 0 && !tocToggleAt(app, hit, (float)clickX)) {
+                jumpFromContents(app, (size_t)hit);
             }
             InvalidateRect(hwnd, nullptr, FALSE);
             return;
@@ -3841,6 +3891,7 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             }
             if (inHeader && clickY >= g.btnY && clickY <= g.btnY + g.btnSize &&
                 clickX >= g.folderBtnX && clickX <= g.fileBtnX + g.btnSize) {
+                if (app.readOnly) return;
                 // + folder / + file buttons: start naming a new item
                 app.folderBrowserNaming =
                     (clickX < g.folderBtnX + g.btnSize + dpi(app, 2.0f)) ? 2 : 1;
@@ -4528,6 +4579,7 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
     // Focus transitions precede cell keyboard capture, including Ctrl+H (#223).
     if (ctrl && !shiftDown && (wParam == 'F' || wParam == 'H') &&
         !app.confirmExitPending) {
+        if (app.readOnly && wParam == 'H') return true;
         if (wParam == 'H' && !app.editMode) enterEditMode(app);
         openSearchInput(app, wParam == 'H');
         return true;
@@ -4645,6 +4697,7 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
                 }
                 break;
             case 'N':
+                if (app.readOnly) return true;
                 // Quick note, Notepad model: Ctrl+N stays in this window
                 // (the launcher or an empty tab is taken over in place, a
                 // document gets a fresh note tab); Ctrl+Shift+N spawns a
@@ -4691,10 +4744,10 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
                     // A copy the clipboard refused keeps its selection
                     if (copied) app.hasSelection = false;
                 } else if (app.root) {
-                    // If no selection, copy all
-                    std::wstring allText;
-                    extractText(app.root, allText);
-                    copied = copyToClipboard(hwnd, allText, &held);
+                    // With no selection, copy the rendered page, including
+                    // list numbers, just as Ctrl+A then Ctrl+C does (#350).
+                    ensureLayoutComplete(app);
+                    copied = copyToClipboard(hwnd, clipboardTextForRange(app, 0, app.docText.size()), &held);
                 }
                 // "Copied!" only for what reached the clipboard
                 if (copied) {
@@ -4732,13 +4785,7 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
                     if (needle.empty() ||
                         toLower(heading.text).find(needle) !=
                             std::wstring::npos) {
-                        ensureLayoutComplete(app);
-                        scrollToHeadingY(app, headingTargetY(app, i));
-                        app.tocSpyOverride = (int)i;
-                        app.tocSpyOverrideScroll = app.targetScrollY;
-                        app.showToc = false;
-                        app.tocAnimation = 0;
-                        app.tocFilter.clear();
+                        jumpFromContents(app, i);
                         break;
                     }
                 }
@@ -4824,7 +4871,7 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
                     app.themeChooserAnimation = 0;
                 } else if (app.zenMode) {
                     toggleZenMode(app, hwnd);
-                } else {
+                } else if (app.escapeToExit) {
                     // Through WM_CLOSE: unsaved tabs ask or become drafts
                     // (#252), and the session is saved
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);

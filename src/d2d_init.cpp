@@ -98,6 +98,17 @@ bool ensureD2D(App& app) {
     return SUCCEEDED(hr) && app.d2dFactory != nullptr;
 }
 
+// Printing may be the first drawing of a diagram. Create the factory
+// resource on demand in either path, then reuse it across frames (#358).
+ID2D1StrokeStyle* dashedConnectorStyle(App& app) {
+    if (!app.dashedStrokeStyle && app.d2dFactory) {
+        auto props = D2D1::StrokeStyleProperties();
+        props.dashStyle = D2D1_DASH_STYLE_DASH;
+        app.d2dFactory->CreateStrokeStyle(props, nullptr, 0, &app.dashedStrokeStyle);
+    }
+    return app.dashedStrokeStyle;
+}
+
 bool ensureCom(App& app) {
     if (app.comInitialized) return true;
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -550,6 +561,7 @@ void useInstalledFaces(App& app, D2DTheme& theme) {
 }
 
 void updateTextFormats(App& app) {
+    app.inlineLayouts.reset();
     // Editor line layouts hold the old format/size
     app.clearEditorLineLayoutCache();
     // Math boxes were laid out against the old theme font
@@ -898,6 +910,7 @@ void ensureThemePreviewFormats(App& app) {
 }
 
 void createTypography(App& app) {
+    app.inlineLayouts.reset();
     // Release existing typography objects
     if (app.bodyTypography) { app.bodyTypography->Release(); app.bodyTypography = nullptr; }
     if (app.codeTypography) { app.codeTypography->Release(); app.codeTypography = nullptr; }
