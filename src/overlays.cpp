@@ -1,3 +1,4 @@
+#include "regex_search.h"
 #include "search.h"
 #include "frontmatter_ui.h"
 #include "overlays.h"
@@ -15,6 +16,7 @@
 #include "signals.h"
 #include "i18n.h"
 #include "ui_paint.h"
+#include "touch.h"
 #include "ui_scale.h"
 
 // Prompt-chip helpers defined with the dialogs below; the floating panels
@@ -80,8 +82,39 @@ void renderSearchOverlay(App& app) {
     app.brush->SetColor(barBorder);
     app.renderTarget->DrawRoundedRectangle(barRect, app.brush, 1.0f);
 
-    // Search icon (simple circle for magnifying glass look)
-    {
+    IDWriteTextFormat* searchTextFormat = app.searchTextFormat;
+    float textX = barX + dpi(app, 42.0f);
+    app.searchScopeButton = {};
+    app.searchRegexButton = {};
+    if (app.searchScope.available() && searchTextFormat) {
+        // Use the magnifier's place, leaving room for the query even in Split.
+        const wchar_t* label = tr(app, "search.selection");
+        const float left = barX + dpi(app, 8);
+        const float width = std::min(measureText(app, label, searchTextFormat) + dpi(app, 34),
+                                     std::max(dpi(app, 26), barWidth - dpi(app, 158)));
+        const float cy = barY + dpi(app, 22);
+        const auto button = D2D1::RectF(left, cy - dpi(app, 15), left + width, cy + dpi(app, 15));
+        app.searchScopeButton = button;
+        const bool on = app.searchScope.enabled;
+        auto ink = on ? themeUiAccent(app.theme) : themeUiText(app.theme);
+        ink.a = (on ? 0.15f : 0.06f) * anim;
+        app.brush->SetColor(ink);
+        app.renderTarget->FillRoundedRectangle(D2D1::RoundedRect(button, dpi(app, 5), dpi(app, 5)), app.brush);
+        ink.a = (on ? 1.0f : 0.7f) * anim;
+        app.brush->SetColor(ink);
+        auto point = [&](float x, float y) { return D2D1::Point2F(left + dpi(app, x), cy + dpi(app, y)); };
+        app.renderTarget->DrawRectangle(D2D1::RectF(left + dpi(app, 7), cy - dpi(app, 6),
+            left + dpi(app, 19), cy + dpi(app, 6)), app.brush, dpi(app, 1));
+        if (on) {
+            app.renderTarget->DrawLine(point(9, 0), point(12, 3), app.brush, dpi(app, 1.6f));
+            app.renderTarget->DrawLine(point(12, 3), point(17, -3), app.brush, dpi(app, 1.6f));
+        }
+        if (width > dpi(app, 35))
+            app.renderTarget->DrawText(label, (UINT32)wcslen(label), searchTextFormat,
+                D2D1::RectF(left + dpi(app, 25), cy - dpi(app, 10), button.right - dpi(app, 3),
+                            cy + dpi(app, 10)), app.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        textX = button.right + dpi(app, 9);
+    } else {
         D2D1_COLOR_F iconColor = themeUiText(app.theme);
         iconColor.a = 0.5f * anim;
         app.brush->SetColor(iconColor);
@@ -99,12 +132,15 @@ void renderSearchOverlay(App& app) {
     }
 
     // Search text
-    IDWriteTextFormat* searchTextFormat = app.searchTextFormat;
     if (searchTextFormat) {
-        float textX = barX + dpi(app, 42.0f);
         size_t matchCount = app.editMode ? app.editorSearchMatches.size() : app.searchMatches.size();
         std::wstring countText;
-        if (app.showSearchPanel && app.searchNamesOnly && !app.searchQuery.empty()) {
+        const bool invalid = app.searchRegex && !app.searchRegex->valid();
+        const bool error = invalid || app.searchReplaceInvalid;
+        if (error) {
+            countText = tr(app, invalid ? "search.invalid_regex" : "search.invalid_replace");
+            matchCount = 0;
+        } else if (app.showSearchPanel && app.searchNamesOnly && !app.searchQuery.empty()) {
             matchCount = app.folderResults.size();
             if (!app.folderSearchPending) countText = std::to_wstring(matchCount);
         } else if (!app.searchQuery.empty()) {
@@ -118,14 +154,34 @@ void renderSearchOverlay(App& app) {
         }
         float countWidth = measureText(app, countText, searchTextFormat);
         // The reader keeps the bar's right end for the results button (#246)
-        float endPad = dpi(app, 14.0f) + (app.editMode ? 0.0f : dpi(app, 34.0f));
+        const float right = rest.right - dpi(app, app.editMode ? 8.0f : 40.0f);
+        const float cy = barY + dpi(app, 22);
+        const auto button = D2D1::RectF(right - dpi(app, 30), cy - dpi(app, 15), right, cy + dpi(app, 15));
+        app.searchRegexButton = button;
+        const bool on = app.searchRegexMode;
+        auto ink = error ? D2D1::ColorF(0.9f, 0.3f, 0.3f) :
+                   on ? themeUiAccent(app.theme) : themeUiText(app.theme);
+        const auto shape = D2D1::RoundedRect(button, dpi(app, 5), dpi(app, 5));
+        ink.a = (on ? 0.16f : 0.05f) * anim;
+        app.brush->SetColor(ink);
+        app.renderTarget->FillRoundedRectangle(shape, app.brush);
+        ink.a = (on ? 1.0f : 0.7f) * anim;
+        app.brush->SetColor(ink);
+        if (on) app.renderTarget->DrawRoundedRectangle(shape, app.brush, dpi(app, 1));
+        // A dot and asterisk with the same weight at every UI font size.
+        auto point = [&](float x, float y) { return D2D1::Point2F(button.left + dpi(app, x), cy + dpi(app, y)); };
+        app.renderTarget->FillEllipse(D2D1::Ellipse(point(9, 5), dpi(app, 1.9f), dpi(app, 1.9f)), app.brush);
+        app.renderTarget->DrawLine(point(18, -8), point(18, 4), app.brush, dpi(app, 1.7f));
+        app.renderTarget->DrawLine(point(13, -5), point(23, 1), app.brush, dpi(app, 1.7f));
+        app.renderTarget->DrawLine(point(13, 1), point(23, -5), app.brush, dpi(app, 1.7f));
+        float endPad = rest.right - button.left + dpi(app, 8);
         float countX = barX + barWidth - countWidth - endPad;
         // A localized count must not paint over a long, scrolling query.
         bool showCount = !countText.empty() && countX-textX >= dpi(app, 70);
         float textRight = showCount ? countX-dpi(app, 10) : barX+barWidth-endPad;
         renderSearchField(app, 0,
             D2D1::RectF(textX, barY+dpi(app,12), std::max(textX+dpi(app,20),textRight), barY+dpi(app,32)),
-            barRect.rect, tr(app, "search.placeholder"), anim);
+            barRect.rect, tr(app, on ? "search.regex" : "search.placeholder"), anim);
         if (showCount) {
             auto countColor = matchCount ? themeUiText(app.theme) : D2D1::ColorF(0.9f, 0.3f, 0.3f);
             countColor.a = (matchCount ? 0.7f : 1.0f) * anim;
@@ -235,7 +291,7 @@ void renderSearchOverlay(App& app) {
             app.brush, dpi(app, 2.0f));
 
         // Replace text (or placeholder), left of the buttons
-        float textX = barX + dpi(app, 42.0f);
+        textX = barX + dpi(app, 42.0f);
         float textRight = stacked ? barX+barWidth-dpi(app,14) : repX-dpi(app,12);
         renderSearchField(app, 1,
             D2D1::RectF(textX, rowY+dpi(app,12), textRight, rowY+dpi(app,32)),
@@ -1538,9 +1594,13 @@ ChooserLayout chooserLayout(const App& app, float anim) {
 
 bool themeChooserWheel(App& app, float notches) {
     if (!app.showThemeChooser) return false;
+    themeChooserScrollTo(app, app.themeChooserScroll - notches * dpi(app, kChooserPitch));
+    return true;
+}
+
+void themeChooserScrollTo(App& app, float y) {
     const float before = app.themeChooserScroll;
-    app.themeChooserScroll = std::clamp(app.themeChooserScroll - notches * dpi(app, kChooserPitch), 0.0f,
-                                        std::max(0.0f, app.themeChooserScrollMax));
+    app.themeChooserScroll = std::clamp(y, 0.0f, std::max(0.0f, app.themeChooserScrollMax));
     if (app.themeChooserScroll != before) {
         // Another card is under the pointer now: the theme it was showing
         // goes, and the next move of the mouse shows the one that is there
@@ -1550,7 +1610,6 @@ bool themeChooserWheel(App& app, float notches) {
         }
         InvalidateRect(app.hwnd, nullptr, FALSE);
     }
-    return true;
 }
 
 void renderThemeChooser(App& app) {
@@ -2243,6 +2302,7 @@ void renderAppMenuButtonBackground(App& app) {
 }
 
 void renderContextMenu(App& app) {
+    if (renderTouchMenu(app)) return;
     if (app.contextMenuAnimation < 1.0f) {
         float prev = app.contextMenuAnimation;
         app.contextMenuAnimation = std::min(1.0f, app.contextMenuAnimation + 0.25f);
@@ -2768,7 +2828,7 @@ std::vector<SettingsGroupSpec> settingsPage(App& app, int section) {
         const SettingsRowSpec themes{settingsChipsWidth(
             app, {tr(app, "settings.browse"), tr(app, "settings.edit"), tr(app, "settings.import"),
                   tr(app, "settings.new")})};
-        page.push_back({tr(app, "settings.group.reading"), {slider, slider, toggle, toggle, toggle, toggle, folding}});
+        page.push_back({tr(app, "settings.group.reading"), {slider, slider, toggle, toggle, toggle, folding}});
         page.push_back({tr(app, "settings.group.theme"), {toggle, themes}});
         page.push_back({tr(app, "settings.group.window"), {side, toggle}});
     } else if (section == 2) {
@@ -2850,15 +2910,18 @@ D2D1_RECT_F settingsCloseButtonRect(const App& app) {
 
 bool settingsWheel(App& app, float notches) {
     if (!app.showSettings || app.settingsSection == 3) return false;
+    settingsScrollTo(app, app.settingsScroll - notches * dpi(app, uiscale::rowTwoLine));
+    return true;
+}
+
+void settingsScrollTo(App& app, float y) {
     const float before = app.settingsScroll;
-    app.settingsScroll = std::clamp(app.settingsScroll - notches * dpi(app, uiscale::rowTwoLine), 0.0f,
-                                    std::max(0.0f, app.settingsScrollMax));
+    app.settingsScroll = std::clamp(y, 0.0f, std::max(0.0f, app.settingsScrollMax));
     if (app.settingsScroll != before) {
         app.settingsLangOpen = false;  // their boxes move away under them
         app.settingsKeysOpen = false;
         InvalidateRect(app.hwnd, nullptr, FALSE);
     }
-    return true;
 }
 
 void renderSettingsOverlay(App& app) {
@@ -3246,8 +3309,6 @@ void renderSettingsOverlay(App& app) {
         toggleRow("settings.wrap_code", "settings.wrap_code.hint", app.wrapCode, SET_TOGGLE_WRAPCODE);
         toggleRow("settings.strict_breaks", "settings.strict_breaks.hint",
                   app.strictLineBreaks, SET_TOGGLE_STRICT_BREAKS);
-        toggleRow("settings.relaxed_emphasis", "settings.relaxed_emphasis.hint",
-                  app.parser.relaxedEmphasis(), SET_TOGGLE_RELAXED_EMPHASIS);
         {
             // Folding sections (#316): Off, On (arrows beside headings), or
             // Folded (documents open with every section folded). Each
@@ -4104,6 +4165,7 @@ void renderThemeEditor(App& app) {
     float rowH = dpi(app, 36.0f);
     float total = rowH * (app.themeEditorHeadingsOpen ? 15.0f : 9.0f);
     float maximum = std::max(0.0f, total - (clip.bottom - clip.top));
+    app.themeEditorColorScrollMax = maximum;
     app.themeEditorColorScroll = std::min(app.themeEditorColorScroll, maximum);
     float rowY = y - app.themeEditorColorScroll;
     size_t firstHit = app.themeEditorHits.size();
@@ -4289,6 +4351,7 @@ void renderThemeEditor(App& app) {
         float fontRowHeight = dpi(app, 26.0f);
         float maxScroll = std::max(0.0f,
             (float)rows * fontRowHeight - (list.bottom - list.top));
+        app.themeEditorFontScrollMax = maxScroll;
         if (app.themeEditorFontScroll < 0.0f) {
             // Opening the editor, its base arrows and Text / Headings / Code
             // centre the chosen face, here where the list's height is known

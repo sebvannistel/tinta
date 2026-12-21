@@ -10,7 +10,7 @@ extern "C" {
 #include <chrono>
 #include <cstring>
 #include <stack>
-#include <regex>
+#include "regex_search.h"
 #include <unordered_map>
 #include <algorithm>
 #include <cctype>
@@ -2171,7 +2171,7 @@ static RawSyntaxHints scanRawSyntaxHints(const std::string& markdown) {
 }
 
 static ParseResult parseCore(const std::string& markdown, FootnoteData* notes,
-                             const CitationFinder& citations, bool relaxedEmphasis) {
+                             const CitationFinder& citations) {
     ParseResult result;
 
     auto startTime = std::chrono::high_resolution_clock::now();
@@ -2185,7 +2185,6 @@ static ParseResult parseCore(const std::string& markdown, FootnoteData* notes,
     MD_PARSER parser = {
         0, // abi_version
         static_cast<unsigned>(
-            (relaxedEmphasis ? MD_FLAG_TINTA_RELAXED_EMPHASIS : 0) |
             MD_FLAG_TABLES |
             // Strikethrough is handled in the extension post-pass: md4c's
             // implementation also consumes single ~tilde~ pairs, which we
@@ -2248,12 +2247,12 @@ ParseResult MarkdownParser::parse(const std::string& markdown) {
     // Fast path: when no "[^" sequence appears anywhere in the document, skip
     // copying the full source string and per-line footnote scanning completely.
     if (markdown.find("[^") == std::string::npos) {
-        return parseCore(markdown, nullptr, m_citations, m_relaxedEmphasis);
+        return parseCore(markdown, nullptr, m_citations);
     }
     auto notes = extractFootnotes(markdown);
-    auto result = parseCore(notes.source, &notes, m_citations, m_relaxedEmphasis);
+    auto result = parseCore(notes.source, &notes, m_citations);
     if (result.success) appendFootnotes(result.root, notes, [&](const std::string& body) {
-        auto sub = parseCore(body, nullptr, m_citations, m_relaxedEmphasis); // Nested footnote references stay literal.
+        auto sub = parseCore(body, nullptr, m_citations); // Nested footnote references stay literal.
         if (sub.success && sub.root && result.root) result.root->docFlags |= sub.root->docFlags;
         return sub;
     });
@@ -2358,21 +2357,6 @@ static std::string trim(const std::string& s) {
     return s.substr(start, end - start + 1);
 }
 
-static std::string extractAttribute(const std::string& tag, const std::string& attr) {
-    // Cache compiled regexes - regex compilation is very expensive
-    static std::unordered_map<std::string, std::regex> regexCache;
-    auto it = regexCache.find(attr);
-    if (it == regexCache.end()) {
-        std::string pattern = attr + "\\s*=\\s*[\"']([^\"']*)[\"']";
-        it = regexCache.emplace(attr, std::regex(pattern, std::regex::icase)).first;
-    }
-    std::smatch match;
-    if (std::regex_search(tag, match, it->second) && match.size() > 1) {
-        return match[1].str();
-    }
-    return "";
-}
-
 static HtmlTag parseTag(const std::string& tagStr) {
     HtmlTag tag;
 
@@ -2396,9 +2380,9 @@ static HtmlTag parseTag(const std::string& tagStr) {
     // Extract common attributes, of a tag that has any: a table is
     // hundreds of bare <tr> and <td>
     if (tagStr.find('=') != std::string::npos) {
-        tag.href = extractAttribute(tagStr, "href");
-        tag.title = extractAttribute(tagStr, "title");
-        tag.id = extractAttribute(tagStr, "id");
+        tag.href = htmlAttribute(tagStr, "href");
+        tag.title = htmlAttribute(tagStr, "title");
+        tag.id = htmlAttribute(tagStr, "id");
     }
 
     return tag;
@@ -3071,7 +3055,7 @@ void parseHtmlIntoElements(const std::string& html, Element* parent) {
                 // Without an href, id= or name= only marks a link target (#255)
                 std::string anchorId;
                 if (tag.href.empty()) {
-                    anchorId = !tag.id.empty() ? tag.id : extractAttribute(tagStr, "name");
+                    anchorId = !tag.id.empty() ? tag.id : htmlAttribute(tagStr, "name");
                 }
                 auto elem = std::make_shared<Element>(
                     anchorId.empty() ? ElementType::Link : ElementType::Anchor);

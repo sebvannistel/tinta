@@ -123,6 +123,11 @@ const Entry kEntries[] = {
 
     // ----- Search overlay -----
     { "search.placeholder",    L"Search...",                                L"\u641C\u7D22...",                                      L"\u691C\u7D22...", L"\uAC80\uC0C9..." },
+    { "search.regex", L"Regular expression", L"\u6b63\u5219\u8868\u8fbe\u5f0f", L"\u6b63\u898f\u8868\u73fe", L"\uc815\uaddc\uc2dd" },
+    { "search.invalid_regex", L"Invalid regex", L"\u6b63\u5219\u8868\u8fbe\u5f0f\u65e0\u6548", L"\u7121\u52b9\u306a\u6b63\u898f\u8868\u73fe", L"\uc798\ubabb\ub41c \uc815\uaddc\uc2dd" },
+    { "search.invalid_replace", L"Invalid replacement", L"\u66ff\u6362\u5185\u5bb9\u65e0\u6548", L"\u7121\u52b9\u306a\u7f6e\u63db", L"\uc798\ubabb\ub41c \ubc14\uafb8\uae30" },
+    { "search.selection", L"Selection", L"\u9009\u533a\u5185", L"\u9078\u629e\u7bc4\u56f2", L"\uc120\ud0dd \uc601\uc5ed" },
+    { "search.select_in_editor", L"Select the text in the editor to replace it.", L"\u8bf7\u5728\u7f16\u8f91\u5668\u4e2d\u9009\u62e9\u8981\u66ff\u6362\u7684\u6587\u672c\u3002", L"\u30a8\u30c7\u30a3\u30bf\u30fc\u3067\u7f6e\u63db\u3059\u308b\u30c6\u30ad\u30b9\u30c8\u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002", L"\ud3b8\uc9d1\uae30\uc5d0\uc11c \ubc14\uafc0 \ud14d\uc2a4\ud2b8\ub97c \uc120\ud0dd\ud558\uc138\uc694." },
     { "search.no_matches",     L"No matches",                               L"\u65E0\u5339\u914D",                                   L"\u4E00\u81F4\u3059\u308B\u7D50\u679C\u306A\u3057", L"\uAC80\uC0C9 \uACB0\uACFC \uC5C6\uC74C" },
     // Fixed argument order (current, total): MSVC's printf family has no
     // positional specifiers, so locales phrase around the same order
@@ -131,8 +136,6 @@ const Entry kEntries[] = {
     { "search.results.tabs", L"Open tabs", L"\u5DF2\u6253\u5F00\u7684\u6807\u7B7E\u9875", L"\u958B\u3044\u3066\u3044\u308B\u30BF\u30D6", L"\uC5F4\uB9B0 \uD0ED" },
     { "title.read_only", L"Read-only", L"\u53ea\u8bfb", L"\u8aad\u307f\u53d6\u308a\u5c02\u7528", L"\uc77d\uae30 \uc804\uc6a9" },
     { "search.results.names", L"File names only", L"\u4ec5\u641c\u7d22\u6587\u4ef6\u540d", L"\u30d5\u30a1\u30a4\u30eb\u540d\u306e\u307f", L"\ud30c\uc77c \uc774\ub984\ub9cc" },
-    { "settings.relaxed_emphasis", L"Relaxed emphasis", L"\u5BBD\u677E\u5F3A\u8C03", L"\u5F37\u8ABF\u306E\u5224\u5B9A\u3092\u7DE9\u3081\u308B", L"\uAC15\uC870 \uADDC\uCE59 \uC644\uD654" },
-    { "settings.relaxed_emphasis.hint", L"Allow **Note:**text without a space after the closing stars", L"\u5141\u8BB8 **\u6CE8\u610F\uFF1A**\u6B63\u6587\uFF0C\u65E0\u9700\u7A7A\u683C", L"**\u6CE8\u610F\uFF1A**\u672C\u6587 \u306E\u3088\u3046\u306B\u7A7A\u767D\u306A\u3057\u3067\u5F37\u8ABF", L"**\uCC38\uACE0:**\uBCF8\uBB38\uCC98\uB7FC \uACF5\uBC31 \uC5C6\uC774 \uAC15\uC870" },
     { "fm.strip", L"Strip", L"\u5C5E\u6027\u680F", L"\u30D0\u30FC", L"\uD45C\uC2DC\uC904" },
     { "fm.table", L"Table", L"\u8868\u683C", L"\u8868", L"\uD45C" },
     { "fm.table_hint", L"All fields in file order. Date settings from Strip still apply.", L"\u6309\u6587\u4EF6\u987A\u5E8F\u663E\u793A\u6240\u6709\u5B57\u6BB5\u3002\u65E5\u671F\u8BBE\u7F6E\u4FDD\u6301\u4E0D\u53D8\u3002", L"\u3059\u3079\u3066\u306E\u9805\u76EE\u3092\u30D5\u30A1\u30A4\u30EB\u9806\u306B\u8868\u793A\u3002\u65E5\u4ED8\u306E\u8A2D\u5B9A\u306F\u7DAD\u6301\u3055\u308C\u307E\u3059\u3002", L"\uD30C\uC77C \uC21C\uC11C\uB85C \uBAA8\uB4E0 \uD544\uB4DC\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4. \uB0A0\uC9DC \uC124\uC815\uC740 \uC720\uC9C0\uB429\uB2C8\uB2E4." },
@@ -1118,6 +1121,11 @@ const BuiltinTranslation kBuiltinTranslations[] = {
       L"Suchen...",
       L"Rechercher...",
       L"Cerca..." },
+    { "search.regex", L"Regul\u00e4rer Ausdruck", L"Expression r\u00e9guli\u00e8re", L"Espressione regolare" },
+    { "search.invalid_regex", L"Ung\u00fcltiger Regex", L"Expression invalide", L"Regex non valida" },
+    { "search.invalid_replace", L"Ung\u00fcltiger Ersatz", L"Remplacement invalide", L"Sostituzione non valida" },
+    { "search.selection", L"Auswahl", L"S\u00e9lection", L"Selezione" },
+    { "search.select_in_editor", L"W\u00e4hlen Sie den zu ersetzenden Text im Editor aus.", L"S\u00e9lectionnez le texte \u00e0 remplacer dans l\u2019\u00e9diteur.", L"Seleziona il testo da sostituire nell\u2019editor." },
     { "search.no_matches",
       L"Keine Treffer",
       L"Aucun r\u00E9sultat",
@@ -1130,8 +1138,6 @@ const BuiltinTranslation kBuiltinTranslations[] = {
     { "search.results.tabs", L"Ge\u00F6ffnete Tabs", L"Onglets ouverts", L"Schede aperte" },
     { "title.read_only", L"Schreibgesch\u00fctzt", L"Lecture seule", L"Sola lettura" },
     { "search.results.names", L"Nur Dateinamen", L"Noms de fichiers seuls", L"Solo nomi dei file" },
-    { "settings.relaxed_emphasis", L"Lockere Hervorhebung", L"Emphase souple", L"Enfasi flessibile" },
-    { "settings.relaxed_emphasis.hint", L"**Hinweis:**Text ohne Leerzeichen erlauben", L"Accepter **Note\u00A0:**texte sans espace apr\u00E8s les \u00E9toiles", L"Consenti **Nota:**testo senza spazi" },
     { "fm.strip", L"Leiste", L"Bandeau", L"Barra" },
     { "fm.table", L"Tabelle", L"Tableau", L"Tabella" },
     { "fm.table_hint", L"Alle Felder in Dateireihenfolge. Datumsregeln bleiben aktiv.", L"Tous les champs du fichier. Les r\u00E9glages de date restent actifs.", L"Tutti i campi in ordine. Restano le impostazioni delle date." },

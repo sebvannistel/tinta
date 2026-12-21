@@ -18,7 +18,9 @@ permissions:
 jobs:
   build:
     if: github.event_name == 'push'
-    runs-on: windows-latest
+    # The 14.52 release binary used AVX in ordinary x64 code (#367).
+    # Keep whole-program optimization on the tested VS 2022 toolchain.
+    runs-on: windows-2022
 
     steps:
       - name: Checkout code
@@ -27,13 +29,21 @@ jobs:
       # /MP compiles a target's files on all the runner's cores, and
       # --parallel builds the targets side by side
       - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: >
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+          -DTINTA_ARCH=SSE2 "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /MAP"
         env:
           CFLAGS: /MP
           CXXFLAGS: /MP
 
       - name: Build
         run: cmake --build build --config Release --parallel
+
+      - name: Check the x64 release executable for the AVX regression
+        run: |
+          python -B tests/test_release_cpu.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/check_release_cpu.py build
 
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
@@ -55,21 +65,20 @@ jobs:
             - Portable: download `tinta.exe` below and run it (SmartScreen may ask: "More info", then "Run anyway")
             - Optionally run `tinta.exe /register` to register Markdown, Mermaid and PlantUML files
 
-            **Large tables open faster, long documents use less memory, and Contents lands on the heading you chose.**
+            **Find patterns across your notes and replace text in a selection or the whole document.**
 
             ### Added
-            - Find shortcuts, settings and examples in the new [Tinta manual](https://github.com/oipoistar/tinta/blob/v4.2.1/MANUAL.md).
+            - Click `.*` or press `Ctrl+R` in Find or Replace to use regular expressions. Search the current document, other tabs, a folder or file names. In Replace, use `$1` through `$9` to reuse captured text. One undo restores every change from a regex Replace All.
+            - Select text before opening Find or Replace to work within that selection. Clear **Selection** to search the whole document. Suggested by @a86022 (#366)
 
             ### Changed
-            - Large tables open faster. On one Windows PC, the first frame of a 4,000-row table appeared in 116 ms, down from 160 ms in v4.2.0 (median of 21 launches per build). [Table benchmarks](https://github.com/oipoistar/tinta/blob/v4.2.1/tests/reader-performance-validation.md)
-            - Long logs, lists, quotes and code blocks use less memory while opening. In a separate test on the same PC, the reader memory changes reduced peak memory for a 9,500-line log from 331 to 135 MiB (median of three launches per build). [Memory benchmarks](https://github.com/oipoistar/tinta/blob/v4.2.1/tests/reader-memory-validation.md)
-            - Scrolling through repeated text takes less work. Switching to a small note releases unused space from the previous document.
+            - Ordinary searches are faster on long documents. Find still starts in literal mode, and F3 recalls the last search and its mode.
+            - Building from source now requires Visual Studio 2022 and CMake 3.22 or later. RE2 and Abseil are included in the portable executable.
 
             ### Fixed
-            - Click anywhere on the paper size and orientation buttons in Print / PDF, including the labels. Reported by @Ishmaeel (#355)
-            - After editing a search match, press Esc to close Find or Replace and keep typing where you left off. Requested by @a86022 (#356)
-            - Selecting a heading in Contents now jumps to the right place when the panel closes. Reported by @a86022 (#357)
-            - Nested Mermaid flowcharts keep group titles and link labels clear. Fit keeps the diagram visible in narrow windows, and dashed links print correctly on the first try. Reported by @ttttr885 (#358)
+            - Scroll the preview in both directions when the Markdown source fits on screen. Reported by @moleculemove (#369)
+            - Open files again on older x64 processors without AVX. Reported by @2mrowman (#367)
+            - Clicking a link no longer starts a text selection when the pointer moves. Reported by @kierenj (#368)
 
             ### What's included
             - Export as HTML, DOCX, or PDF, plus optional Pandoc formats

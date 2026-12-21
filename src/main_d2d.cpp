@@ -1105,6 +1105,7 @@ render_document:
 // Everything above the page or the sheet: prompts, chips, the tab strip,
 // overlays and dialogs, then the end of the frame
 static void renderChromeAndEnd(App& app) {
+    renderTouchHandles(app);
     // Middle-click autoscroll's mark, where the click fell (#331)
     renderAutoScrollMark(app);
 
@@ -1314,6 +1315,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KILLFOCUS:
+            if (app) app->touch.handles = TouchTarget::None;
             if (app) touchCancel(*app, hwnd);
             if (app) tabHoverCardDismiss(*app, hwnd);
             if (app) searchInputMouseUp(*app);
@@ -1558,10 +1560,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_MOUSEMOVE:
+            // Pointer motion owns its own drag. A queued mouse hover must
+            // not move a card or extend a selection under a stationary finger.
+            if (app && app->touch.active) return 0;
             if (app) handleMouseMove(*app, hwnd, lParam);
             return 0;
 
         case WM_LBUTTONDOWN:
+            if (app && !app->showContextMenu && !app->editCtxOpen && !liveMenuOpen(*app) &&
+                !sheetActive(*app)) app->touch.handles = TouchTarget::None;
             if (app) touchStopFling(*app, hwnd);
             if (app) handleMouseDown(*app, hwnd, wParam, lParam);
             return 0;
@@ -1664,6 +1671,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KEYDOWN:
+            if (app && app->touch.active && wParam == VK_ESCAPE) {
+                touchCancel(*app, hwnd);
+                return 1;
+            }
+            if (app) app->touch.compactMenu = false;
+            if (app && !app->touch.active) app->touch.handles = TouchTarget::None;
             if (app) touchStopFling(*app, hwnd);
             if (app) return handleKeyDown(*app, hwnd, wParam) ? 1 : 0;
             return 0;
@@ -1773,6 +1786,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 handleSelectScrollTimer(*app, hwnd);
             }
             if (wParam == TIMER_TOUCH_HOLD && app) touchHold(*app, hwnd);
+            if (wParam == TIMER_TOUCH_SELECTION && app) touchSelectionScroll(*app, hwnd);
             if (wParam == TIMER_TOUCH_FLING && app) touchFlingStep(*app, hwnd, touchClockMs());
             if (wParam == TIMER_EDITOR_DRAG_SCROLL && app) editorTextDragScroll(*app, hwnd);
             if (wParam == TIMER_IMAGE_REFLOW && app) {
@@ -2230,7 +2244,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     app.wrapCode = savedSettings.wrapCode;
     app.searchNamesOnly = savedSettings.searchNamesOnly;
     app.escapeToExit = savedSettings.escapeToExit;
-    app.parser.setRelaxedEmphasis(savedSettings.relaxedEmphasis);
     app.strictLineBreaks = savedSettings.strictLineBreaks;
     app.middleClickScroll = savedSettings.middleClickScroll;
     app.foldSections = savedSettings.foldSections;

@@ -233,6 +233,10 @@ static bool searchBarCursor(const App& app, float x, float y) {
     };
     const bool replaceRow = app.editMode && app.searchReplaceMode;
     if (!over(searchBarDrawRect(app)) && !(replaceRow && over(searchReplaceRowRect(app)))) return false;
+    if (over(app.searchRegexButton) || (app.searchScope.available() && over(app.searchScopeButton))) {
+        SetCursor(cursorHand);
+        return true;
+    }
     if (replaceRow) {
         for (const auto& hit : app.searchReplaceHits) {
             if (hit.second >= 3 && over(hit.first)) {
@@ -370,6 +374,7 @@ bool openDocumentSourceInViewer(App& app, const std::wstring& fullPath,
     app.docListItems.clear();
     app.searchMatches.clear();
     clearSelection(app);  // offsets belong to the old docText
+    app.searchScope = {};
     app.layoutDirty = true;
     updateFileWriteTime(app);
     updateWindowTitle(app);
@@ -557,17 +562,21 @@ static void commitFolderBrowserNaming(App& app) {
 // Ctrl+wheel zoom. The scroll anchor scales immediately, but text format
 // recreation (~47 COM objects) + full relayout is applied on the leading
 // tick and then coalesced via TIMER_ZOOM_APPLY while the wheel keeps spinning.
-static void applyZoomDelta(App& app, float delta) {
-    float oldZoom = app.zoomFactor;
-    app.zoomFactor = std::max(0.5f, std::min(3.0f, app.zoomFactor + delta * 0.1f));
-    float zoomRatio = app.zoomFactor / oldZoom;
-    app.scrollY *= zoomRatio;
-    app.targetScrollY *= zoomRatio;
+void setDocumentZoom(App& app, float zoom) {
+    app.zoomFactor = std::clamp(zoom, 0.5f, 3.0f);
     if (!app.zoomApplyPending) {
         updateTextFormats(app);
         app.zoomApplyPending = true;
         SetTimer(app.hwnd, TIMER_ZOOM_APPLY, 80, nullptr);
     }
+}
+
+static void applyZoomDelta(App& app, float delta) {
+    const float oldZoom = app.zoomFactor;
+    setDocumentZoom(app, oldZoom + delta * 0.1f);
+    const float zoomRatio = app.zoomFactor / oldZoom;
+    app.scrollY *= zoomRatio;
+    app.targetScrollY *= zoomRatio;
 }
 
 // --- Theme editor helpers ---
@@ -1013,24 +1022,6 @@ static void settingsAction(App& app, HWND hwnd, int action) {
         case SET_TOGGLE_ESCAPE_EXIT:
             app.escapeToExit = !app.escapeToExit;
             break;
-        case SET_TOGGLE_RELAXED_EMPHASIS: {
-            const bool enabled = !app.parser.relaxedEmphasis();
-            app.parser.setRelaxedEmphasis(enabled);
-            if (app.editMode) {
-                editorReparse(app, true);
-            } else if (app.root && !app.sourceText.empty() && !sheetActive(app)) {
-                auto result = parseDocument(app.parser, app.sourceText, app.currentFile);
-                if (result.success) {
-                    app.root = result.root;
-                    app.parseTimeUs = result.parseTimeUs;
-                    app.layoutDirty = true;
-                }
-            }
-            auto settings = loadSettings();
-            settings.relaxedEmphasis = enabled;
-            saveSettings(settings);
-            break;
-        }
         case SET_TOGGLE_STRICT_BREAKS:
             app.strictLineBreaks = !app.strictLineBreaks;
             app.layoutDirty = true;
@@ -1244,9 +1235,7 @@ void handleMouseWheel(App& app, HWND hwnd, WPARAM wParam, LPARAM lParam) {
         return;
     }
 
-    // Edit mode: the wheel scrolls the editor from either pane — the preview
-    // follows through the scroll-anchor sync, so the panes cannot drift
-    // apart and both sides always respond (#77)
+    // Route the wheel over either pane through the same scroll handler (#77).
     if (app.editMode && !app.editorReadingPreview && !editorLiveOn(app)) {
         float sepX = app.editorShowPreview
             ? app.width * app.editorSplitRatio
@@ -1257,19 +1246,6 @@ void handleMouseWheel(App& app, HWND hwnd, WPARAM wParam, LPARAM lParam) {
             return;
         }
         if (!ctrl) {
-            float editorMax = std::max(0.0f, app.editorContentHeight - (float)app.height);
-            if (delta < 0 && app.editorScrollY >= editorMax - 1.0f) {
-                // Editor is at its end: scroll the page's remaining tail
-                // directly (#85); the sync allows this overshoot. Same
-                // clamp as the sync, or the overshoot dies in the gap
-                // between the two formulas.
-                float maxScroll =
-                    std::max(0.0f, app.contentHeight - (float)app.height);
-                app.scrollY = std::min(app.scrollY - delta * dpi(app, 60.0f), maxScroll);
-                app.targetScrollY = app.scrollY;
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return;
-            }
             handleEditorMouseWheel(app, hwnd, delta);
             return;
         }
@@ -2329,7 +2305,7 @@ static void toggleApplicationMenu(App& app, HWND hwnd, bool keyboard = false) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
+void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam, bool touchTap) {
     // A fresh press is a new gesture, even if a cancelled drag released elsewhere.
     app.swallowNextMouseUp = false;
     // Preview controls act on release. No hidden tab may take the press (#355).
@@ -2383,7 +2359,14 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
     if (app.showContextMenu) {
         int clickX = GET_X_LPARAM(lParam);
         int clickY = GET_Y_LPARAM(lParam);
-        int item = contextMenuItemAt(app, (float)clickX, (float)clickY);
+        int item = app.touch.compactMenu ? touchMenuActionAt(app, float(clickX), float(clickY))
+                                         : contextMenuItemAt(app, float(clickX), float(clickY));
+        if (item == TOUCH_MORE) {
+            app.touch.compactMenu = false;
+            app.swallowNextMouseUp = true;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
         closeContextMenu(app);
         app.swallowNextMouseUp = true;
         if (item >= 0 && contextMenuItemEnabled(app, item)) {
@@ -2554,8 +2537,12 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
     // The search bar's results button and the results panel (#246)
     if (searchPanelMouseDown(app, hwnd, static_cast<float>(GET_X_LPARAM(lParam)),
                              static_cast<float>(GET_Y_LPARAM(lParam)))) return;
+    // Search fields retain Windows' mouse promotion. Read its device source
+    // before focus/capture changes; mouse, pen and unknown input stay unchanged.
+    INPUT_MESSAGE_SOURCE source{};
+    const bool fromTouch = GetCurrentInputMessageSource(&source) && source.deviceType == IMDT_TOUCH;
     if (searchInputMouseDown(app, hwnd, static_cast<float>(GET_X_LPARAM(lParam)),
-                             static_cast<float>(GET_Y_LPARAM(lParam)))) return;
+                             static_cast<float>(GET_Y_LPARAM(lParam)), fromTouch)) return;
 
     if (sidePanelResizeBegin(app, hwnd, static_cast<float>(GET_X_LPARAM(lParam)),
                             static_cast<float>(GET_Y_LPARAM(lParam)))) return;
@@ -2585,13 +2572,14 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
         // Everything left of the preview edge — pane and seam — belongs
         // to the editor handler (the seam is the split handle)
         if ((float)x < documentViewportX(app)) {
-            handleEditorMouseDown(app, hwnd, x, y);
+            app.hasSelection = false;  // leave the preview selection behind
+            handleEditorMouseDown(app, hwnd, x, y, touchTap);
             return;
         }
         // The rail's export flyout hangs over the page: its rows come first
         if (app.editCtxOpen && editorLiveOn(app) && editCtxMouseDown(app, hwnd, x, y)) return;
         // Live: a press on the page puts the caret there
-        if (liveMouseDown(app, hwnd, x, y)) return;
+        if (liveMouseDown(app, hwnd, x, y, touchTap)) return;
         // Quick-note empty state: the Open button in the preview pane
         if (quickNoteEmptyStateActive(app) && app.editorShowPreview &&
             (float)x >= app.quickNoteButtonRect.left &&
@@ -2638,6 +2626,10 @@ void handleMouseDown(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             app.hoveredTable = oldHover;
             if (tableEditMouseDown(app, hwnd, docX, docY)) {
                 app.swallowNextMouseUp = true;
+                if (touchTap && app.tableEditActive) {
+                    editorPositionImeWindow(app, hwnd);
+                    requestTouchKeyboard(hwnd);
+                }
                 return;
             }
             if (app.tableEditActive) {
@@ -4006,14 +3998,19 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
         // Pinned (#156): the click belongs to the document - fall through
     }
 
+    if (app.scrollbarDragging || app.hScrollbarDragging) {
+        endDocumentScrollbarDrag(app, hwnd, false);
+        return;
+    }
 
-    if (app.scrollbarDragging) {
-        app.scrollbarDragging = false;
-        InvalidateRect(hwnd, nullptr, FALSE);
-    } else if (app.hScrollbarDragging) {
-        app.hScrollbarDragging = false;
-        InvalidateRect(hwnd, nullptr, FALSE);
-    } else if (codeCopyButtonAt(app, app.mouseX, app.mouseY)) {
+    // ShellExecuteEx can dispatch mouse moves while starting the browser.
+    // End the gesture before any click action can reenter the window (#368).
+    const bool wasSelecting = app.selecting;
+    const bool shiftExtend = app.selShiftExtend;
+    app.mouseDown = app.selecting = app.selShiftExtend = false;
+    if (GetCapture() == hwnd) ReleaseCapture();
+
+    if (codeCopyButtonAt(app, app.mouseX, app.mouseY)) {
         // Releasing anywhere else on a code block must NOT consume the
         // mouse-up: a drag selection ending on the block would never
         // finalize, stay "selecting", and follow the next mouse move
@@ -4031,12 +4028,10 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             signalClipboardBusy(app);
         }
         app.hoveredCodeBlock = -1;
-        app.selecting = false;
         InvalidateRect(hwnd, nullptr, FALSE);
     } else if (diagramFitButtonAt(app, app.mouseX, app.mouseY)) {
         toggleFitBlock(app, hwnd,
                        app.codeBlocks[app.hoveredCodeBlock].fitKey);
-        app.selecting = false;
     } else if (diagramPngButtonAt(app, app.mouseX, app.mouseY)) {
         // Diagram image button: 2x raster to the clipboard. A rendered
         // PlantUML diagram already has a cached PNG - copy that instead of
@@ -4064,12 +4059,10 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             signalClipboardBusy(app);
         }
         app.hoveredCodeBlock = -1;
-        app.selecting = false;
         InvalidateRect(hwnd, nullptr, FALSE);
     } else if (tableFitButtonAt(app, app.mouseX, app.mouseY)) {
         toggleFitBlock(app, hwnd,
                        app.tableRects[app.hoveredTable].fitKey);
-        app.selecting = false;
     } else if (tableCopyButtonAt(app, app.mouseX, app.mouseY)) {
         // Table copy button: cells joined by tabs paste into a
         // spreadsheet as a grid. "Table copied" only when it was.
@@ -4083,9 +4076,8 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             signalClipboardBusy(app);
         }
         app.hoveredTable = -1;
-        app.selecting = false;
         InvalidateRect(hwnd, nullptr, FALSE);
-    } else if (app.selecting) {
+    } else if (wasSelecting) {
         // Edge auto-scroll ends with the drag
         if (app.selAutoScrollVel != 0.0f) {
             KillTimer(hwnd, TIMER_SELECT_SCROLL);
@@ -4106,7 +4098,7 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             // Shift+click extension counts without one.
             int dx = abs(app.mouseX - app.lastClickX);
             int dy = abs(app.mouseY - app.lastClickY);
-            if ((dx > 5 || dy > 5 || app.selShiftExtend) &&
+            if ((dx > 5 || dy > 5 || shiftExtend) &&
                 app.selFocus != app.selAnchor) {
                 app.hasSelection = true;
             } else if (int fold = foldArrowAt(app, docX, docY); fold >= 0) {
@@ -4172,13 +4164,6 @@ void handleMouseUp(App& app, HWND hwnd, WPARAM, LPARAM lParam) {
             openLightbox(app, img->bitmap.Get());
         }
     }
-
-    app.mouseDown = false;
-    app.selecting = false;
-    app.selShiftExtend = false;
-    // Selection drags capture the mouse; the settings slider releases its
-    // own capture earlier, so this is a no-op for everything else
-    if (GetCapture() == hwnd) ReleaseCapture();
 }
 
 void followDocumentLink(App& app, HWND hwnd, const std::string& url) {
@@ -4580,7 +4565,6 @@ bool handleKeyDown(App& app, HWND hwnd, WPARAM wParam) {
     if (ctrl && !shiftDown && (wParam == 'F' || wParam == 'H') &&
         !app.confirmExitPending) {
         if (app.readOnly && wParam == 'H') return true;
-        if (wParam == 'H' && !app.editMode) enterEditMode(app);
         openSearchInput(app, wParam == 'H');
         return true;
     }

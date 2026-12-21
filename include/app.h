@@ -56,6 +56,7 @@ inline int64_t usElapsed(Clock::time_point start) {
 #define TIMER_TOUCH_FLING 15
 #define TIMER_EDITOR_DRAG_SCROLL 16
 #define TIMER_AUTO_SCROLL 17
+#define TIMER_TOUCH_SELECTION 18
 
 // Posted to continue an incomplete document layout in time-budgeted chunks
 #define WM_APP_LAYOUT_CHUNK (WM_APP + 1)
@@ -375,7 +376,9 @@ enum class SidePanel { None, Contents, Browser };
 enum class PanelList { None, Contents, Browser, Search };
 // What a finger drives (#286): the page (the reader or the docked
 // preview), the editor's text, or a side panel's list
-enum class TouchTarget { None, Document, Editor, List, Sheet, Help };
+enum class TouchTarget {
+    None, Document, Editor, List, Sheet, Help, Lightbox, Settings, Properties, Themes, Fonts, Colors
+};
 
 // The view a Markdown file opens in (#322): the reading view, or the
 // editor on the page (Live) or on its source
@@ -450,7 +453,6 @@ struct Settings {
     // Long lines in code blocks wrap at the block's edge (#324): off, the
     // block grows as wide as its longest line and the page scrolls sideways
     bool wrapCode = true;
-    bool relaxedEmphasis = false;  // opt-in punctuation-adjacent closing stars (#360)
     bool strictLineBreaks = true;  // join soft breaks in prose (#351)
     bool escapeToExit = true;      // only the final Escape in reading view (#348)
     bool middleClickScroll = true;  // a middle click scrolls the view towards the pointer (#331)
@@ -1139,6 +1141,7 @@ struct App {
     int themeEditorField = -1;          // focused field: 0..13 hex, 14 = name
     int themeEditorBase = 0;            // registry index the colors started from
     float themeEditorFontScroll = 0.0f;  // below 0: centre the chosen face when next drawn
+    float themeEditorFontScrollMax = 0.0f, themeEditorColorScrollMax = 0.0f;
     bool themeEditorHeadingsOpen = false;
     float themeEditorColorScroll = 0.0f;
     D2D1_RECT_F themeEditorColorListRect{};
@@ -1342,25 +1345,39 @@ struct App {
         float grab = 0;
     } panelScrollbarDrag;
     // Touch (#286): the finger in charge of a gesture and what it drives.
-    // Further fingers are taken and ignored, and stop a tap or a hold. A
-    // pan sets the position it began at less the finger's travel, so the
-    // preview's line sync cannot eat slow pans; a fling carries its own.
+    // A second finger can zoom the same surface. Neither finger can then
+    // click, even after the other lifts. Further contacts are consumed.
     struct TouchGesture {
-        enum Phase { Idle, Pending, Panning, Holding };
+        enum Phase { Idle, Pending, Panning, Holding, Pinching, Adjusting, SheetDrag };
+        enum class View { Reader, Source, Split, Live, Preview, Sheet };
         Phase phase = Idle;
         bool active = false;  // a finger is in charge
         UINT32 pointer = 0;
         std::vector<UINT32> extra;
         bool multi = false;  // another finger came down
         bool braking = false;  // this press caught its target's fling
+        bool sheetControl = false;
         TouchTarget target = TouchTarget::None;
         PanelList list = PanelList::None;
         POINT start{}, last{};
+        UINT32 partner = 0;
+        POINT partnerPoint{};
+        float pinchSpan = 0;
+        D2D1_POINT_2F pinchCenter{};
+        bool pinchMoved = false;
         size_t editorWordStart = 0, editorWordEnd = 0;
+        // Only selections made with a finger have handles. Keep the other
+        // offset fixed even when a dragged end crosses it.
+        TouchTarget handles = TouchTarget::None;
+        bool compactMenu = false;
+        std::vector<std::pair<D2D1_RECT_F, int>> menuHits;
+        size_t fixedEnd = 0;
+        D2D1_POINT_2F grab{};
         int contextTab = -1;
         std::string contextFile;
-        bool contextEdit = false;
-        int axis = 0;  // while panning: 1 vertical, 2 horizontal, 3 both (a sheet)
+        View contextView = View::Reader;
+        int settingsSection = 0;
+        int axis = 0;  // while panning: 1 vertical, 2 horizontal, 3 both
         float originX = 0, originY = 0;
         struct Sample { double ms; float x, y; };
         std::vector<Sample> samples;  // recent positions, for a flick's speed
@@ -1374,9 +1391,6 @@ struct App {
         float flingX = 0, flingY = 0;    // where the fling has got to
         float flingVX = 0, flingVY = 0;  // pixels per ms, as the finger went
         double flingMs = 0;
-        int flingTab = -1;
-        std::string flingFile;
-        bool flingEdit = false;
     } touch;
     // Middle-click autoscroll (#331, autoscroll.h)
     struct AutoScroll {
@@ -1831,6 +1845,10 @@ struct App {
     bool showSearch = false;
     float searchAnimation = 0.0f;
     std::wstring searchQuery;
+    bool searchRegexMode = false;
+    bool searchReplaceInvalid = false;
+    std::shared_ptr<const class SearchRegex> searchRegex;
+    D2D1_RECT_F searchRegexButton{};
     int searchCurrentIndex = 0;
     bool searchActive = false;
     struct SearchField {
@@ -1839,10 +1857,19 @@ struct App {
         D2D1_RECT_F textRect{}, hitRect{};
     };
     SearchField searchFields[2];
+    // The original half-open range stays independent of the current match.
+    // Even an emptied range must not silently become the whole file (#366).
+    struct SearchScope {
+        size_t start = 0, end = 0;
+        bool enabled = false;
+        bool available() const { return enabled || start < end; }
+    } searchScope;
+    D2D1_RECT_F searchScopeButton{};
     int searchSelectingField = -1;
     // The word the bar was closed with and the match it was on, for F3
     // with the bar closed (#335)
     struct SearchMemory {
+        bool regex = false;
         std::wstring query;
         bool hasPos = false;
         size_t pos = 0;     // the match's start in the text searched
@@ -2063,7 +2090,8 @@ struct App {
     std::vector<std::pair<D2D1_RECT_F, int>> searchReplaceHits;
 
     std::unordered_map<std::string, std::string> frontmatterFirstSeen;
-    float frontmatterScroll = 0, frontmatterUiScale = 1, frontmatterPreviewMax = 0;
+    // Strip rules and the Table preview share the active scroll bounds.
+    float frontmatterScroll = 0, frontmatterScrollMax = 0, frontmatterUiScale = 1;
     D2D1_RECT_F frontmatterListRect{}, frontmatterMenuRect{};
     std::vector<D2D1_RECT_F> frontmatterRows;
     int frontmatterDrag = -1, frontmatterDrop = -1, frontmatterMenu = -1;
