@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.15)
-project(tinta VERSION 4.2.1 LANGUAGES C CXX)
+cmake_minimum_required(VERSION 3.22)
+project(tinta VERSION 4.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,7 +60,7 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-# MD4C markdown parser: fetched, then built here from a copy with one rule
+# MD4C markdown parser: fetched, then built here from a copy with two rules
 # changed (below). Its own CMakeLists is left out: no CMakeLists in the
 # subdirectory named means fetched and not added.
 include(FetchContent)
@@ -72,6 +72,7 @@ FetchContent_Declare(
     SOURCE_SUBDIR built-by-tinta
 )
 FetchContent_MakeAvailable(md4c)
+add_subdirectory(cmake/regex)
 
 # A closing $ may be followed by a letter, as pandoc reads it: $50\,\mu$m
 # closes after \mu (#314). md4c wanted a space or punctuation after it and
@@ -87,15 +88,21 @@ endif()
 string(REPLACE "${MD4C_CLOSER}"
     "if(tmp < line->end  &&  !ISUNICODEWHITESPACE(tmp)  &&  !ISUNICODEPUNCT(tmp)  &&  (ISDIGIT(tmp)  ||  off == line->beg  ||  ISUNICODEWHITESPACEBEFORE(off)))"
     MD4C_SOURCE "${MD4C_SOURCE}")
-# Optional punctuation-adjacent emphasis (#360). Extend the existing
-# delimiter analysis without rewriting input or changing source offsets.
+# CJK-aware emphasis (#360). Keep md4c's normal pairing and
+# whitespace rules. Only ambiguous asterisk runs need the extra check.
+set(MD4C_MARKS "static int\nmd_collect_marks(")
 set(MD4C_EMPH_CLOSE "if(left_level > 0  &&  left_level >= right_level)")
+string(FIND "${MD4C_SOURCE}" "${MD4C_MARKS}" MD4C_MARKS_AT)
 string(FIND "${MD4C_SOURCE}" "${MD4C_EMPH_CLOSE}" MD4C_EMPH_AT)
-if(MD4C_EMPH_AT EQUAL -1)
-    message(FATAL_ERROR "md4c emphasis closing rule changed")
+if(MD4C_MARKS_AT EQUAL -1 OR MD4C_EMPH_AT EQUAL -1)
+    message(FATAL_ERROR "md4c emphasis delimiter analysis changed")
 endif()
-string(REPLACE "${MD4C_EMPH_CLOSE}"
-    "if((left_level > 0 && left_level >= right_level) || (left_level == 1 && right_level == 2 && ch == _T('*') && (ctx->parser.flags & MD_FLAG_TINTA_RELAXED_EMPHASIS)))"
+string(REPLACE "${MD4C_MARKS}" "#include \"md4c_emphasis.h\"\n\n${MD4C_MARKS}"
+    MD4C_SOURCE "${MD4C_SOURCE}")
+set(MD4C_EMPH_EXTRA [=[if(ch == _T('*') && left_level && right_level && left_level != right_level &&
+                       tinta_cjk_boundary(ctx, line->beg, off, tmp, line->end))
+                        left_level = right_level = 2;]=])
+string(REPLACE "${MD4C_EMPH_CLOSE}" "${MD4C_EMPH_EXTRA}\n                    ${MD4C_EMPH_CLOSE}"
     MD4C_SOURCE "${MD4C_SOURCE}")
 set(MD4C_COPY "${CMAKE_CURRENT_BINARY_DIR}/md4c-tinta/md4c.c")
 set(MD4C_WRITTEN "")
@@ -108,8 +115,8 @@ endif()
 # entity.c is md4c's HTML5 table of named character references (&emsp;
 # &copy; &rarr; ...), which markdown.cpp decodes with (#352)
 add_library(md4c STATIC "${MD4C_COPY}" "${md4c_SOURCE_DIR}/src/entity.c")
-target_include_directories(md4c PUBLIC "${md4c_SOURCE_DIR}/src")
-target_compile_definitions(md4c PRIVATE MD4C_USE_UTF8 PUBLIC MD_FLAG_TINTA_RELAXED_EMPHASIS=0x10000)
+target_include_directories(md4c PRIVATE src PUBLIC "${md4c_SOURCE_DIR}/src")
+target_compile_definitions(md4c PRIVATE MD4C_USE_UTF8)
 # The warning level md4c builds itself at, plus aggressive Release inlining
 target_compile_options(md4c PRIVATE
     $<$<C_COMPILER_ID:MSVC>:/W3>
@@ -178,6 +185,7 @@ set(SOURCES
     src/context_menu.cpp
     src/input.cpp
     src/touch.cpp
+    src/touch_selection.cpp
     src/autoscroll.cpp
     src/editor.cpp
     src/mermaid.cpp
@@ -243,7 +251,7 @@ if(MSVC)
         src/tableedit.cpp src/search.cpp src/search_input.cpp src/search_panel.cpp
         src/image_loader.cpp src/file_utils.cpp src/overlays.cpp
         src/frontmatter_ui.cpp src/sidepanels.cpp src/context_menu.cpp
-        src/input.cpp src/touch.cpp src/autoscroll.cpp
+        src/input.cpp src/touch.cpp src/touch_selection.cpp src/autoscroll.cpp
         src/mermaid.cpp src/mermaid_ext.cpp src/mermaid_seq.cpp src/mermaid_pie.cpp
         src/mermaid_uml.cpp src/mermaid_git.cpp src/mermaid_gantt.cpp
         src/mermaid_charts.cpp src/mermaid_narrative.cpp src/mermaid_grid.cpp
@@ -377,6 +385,7 @@ include_directories("${CSL_DIR}")
 # Windows resource file (icon)
 set(RESOURCES
     resources/tinta.rc
+    "${CMAKE_CURRENT_BINARY_DIR}/cmake/regex/licenses.rc"
     ${CSL_RC}
 )
 
@@ -390,7 +399,7 @@ target_include_directories(tinta PRIVATE
 )
 
 target_link_libraries(tinta PRIVATE
-    md4c
+    md4c tinta_regex
     d2d1
     dwrite
     shell32
@@ -398,6 +407,7 @@ target_link_libraries(tinta PRIVATE
     urlmon
     ole32
     imm32
+    runtimeobject
     d3d11
     dwmapi
     comdlg32
@@ -887,7 +897,7 @@ if(BUILD_TESTING)
         src/markdown.cpp src/footnotes.cpp ${THEME_SOURCES} src/config_dir.cpp
         src/plantuml.cpp src/plantuml_queue.cpp)
     target_include_directories(context_menu_tests PRIVATE include ${md4c_SOURCE_DIR}/src)
-    target_link_libraries(context_menu_tests PRIVATE md4c shell32 dwrite)
+    target_link_libraries(context_menu_tests PRIVATE md4c tinta_regex shell32 dwrite)
     target_compile_definitions(context_menu_tests PRIVATE UNICODE _UNICODE)
     add_test(NAME context_menu COMMAND context_menu_tests)
 
@@ -899,7 +909,7 @@ if(BUILD_TESTING)
         src/math_parser.cpp src/math_macros.cpp src/math_render.cpp src/markdown.cpp src/footnotes.cpp ${THEME_SOURCES} src/config_dir.cpp
         src/plantuml.cpp src/plantuml_queue.cpp)
     target_include_directories(math_layout_tests PRIVATE include src ${md4c_SOURCE_DIR}/src)
-    target_link_libraries(math_layout_tests PRIVATE md4c d2d1 dwrite windowscodecs shell32 ole32)
+    target_link_libraries(math_layout_tests PRIVATE md4c tinta_regex d2d1 dwrite windowscodecs shell32 ole32)
     target_compile_definitions(math_layout_tests PRIVATE UNICODE _UNICODE
         TINTA_MATH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/math-compatibility.md")
     add_test(NAME math_layout COMMAND math_layout_tests)
@@ -1027,7 +1037,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${md4c_SOURCE_DIR}/src
     )
-    target_link_libraries(document_tests PRIVATE md4c cabinet)
+    target_link_libraries(document_tests PRIVATE md4c tinta_regex cabinet)
     target_compile_definitions(document_tests PRIVATE
         TINTA_BOM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/byte-order-mark.md"
         TINTA_BOM_FRONTMATTER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/byte-order-mark-frontmatter.md"
@@ -1046,7 +1056,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${md4c_SOURCE_DIR}/src
     )
-    target_link_libraries(scholar_tests PRIVATE md4c cabinet)
+    target_link_libraries(scholar_tests PRIVATE md4c tinta_regex cabinet)
     target_compile_definitions(scholar_tests PRIVATE UNICODE _UNICODE
         TINTA_SCHOLAR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/scholar")
     add_test(NAME scholar COMMAND scholar_tests)
@@ -1062,7 +1072,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${md4c_SOURCE_DIR}/src
     )
-    target_link_libraries(wordcount_tests PRIVATE md4c cabinet)
+    target_link_libraries(wordcount_tests PRIVATE md4c tinta_regex cabinet)
     target_compile_definitions(wordcount_tests PRIVATE UNICODE _UNICODE
         TINTA_COUNT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/word-count-240.md")
     add_test(NAME word_count COMMAND wordcount_tests)
@@ -1079,7 +1089,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${md4c_SOURCE_DIR}/src
     )
-    target_link_libraries(inline_style_tests PRIVATE md4c d2d1 dwrite windowscodecs shell32)
+    target_link_libraries(inline_style_tests PRIVATE md4c tinta_regex d2d1 dwrite windowscodecs shell32)
     target_compile_definitions(inline_style_tests PRIVATE UNICODE _UNICODE)
     add_test(NAME inline_styles COMMAND inline_style_tests)
 

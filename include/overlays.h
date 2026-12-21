@@ -16,6 +16,7 @@ void renderThemeChooser(App& app);
 int themeChooserRows();
 // The wheel over the theme chooser: scrolls its columns by a card
 bool themeChooserWheel(App& app, float notches);
+void themeChooserScrollTo(App& app, float y);
 void themeChooserCell(int themeIndex, int& col, int& row);
 void renderHelpOverlay(App& app);
 D2D1_RECT_F helpPanelRect(const App& app);
@@ -38,7 +39,7 @@ enum SettingsAction {
     SET_OPEN_INI, SET_OPEN_THEMES_INI,
     SET_TOC_LEFT, SET_TOC_RIGHT,
     SET_FOLD_OFF, SET_FOLD_ON, SET_FOLD_FOLDED,  // folding sections (#316)
-    SET_TOGGLE_ESCAPE_EXIT, SET_TOGGLE_UPDATES, SET_TOGGLE_STRICT_BREAKS, SET_TOGGLE_RELAXED_EMPHASIS,
+    SET_TOGGLE_ESCAPE_EXIT, SET_TOGGLE_UPDATES, SET_TOGGLE_STRICT_BREAKS,
     SET_OPEN_READING, SET_OPEN_LIVE, SET_OPEN_SOURCE,  // the view files open in (#322)
     SET_LANG_DROPDOWN, SET_OPEN_LANGS_INI,
     SET_KEYS_DROPDOWN, SET_EDIT_KEYS,
@@ -93,6 +94,7 @@ D2D1_RECT_F settingsCloseButtonRect(const App& app);
 // The wheel over the dialog: scrolls a page taller than its room. False on
 // the front matter page, which scrolls its own list.
 bool settingsWheel(App& app, float notches);
+void settingsScrollTo(App& app, float y);
 
 // Theme editor ("+ New" in settings). Font-list entries encode their
 // absolute family index as TE_FONT_BASE + i; everything else stays < 100.

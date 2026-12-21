@@ -3,6 +3,8 @@
 
 #include "app.h"
 
+// Returns false for an invalid pattern. Ordinary Find never compiles a regex.
+bool prepareSearch(App& app);
 void performSearch(App& app);
 void mapSearchMatchesToLayout(App& app);
 void scrollToCurrentMatch(App& app);
@@ -33,7 +35,7 @@ bool searchInputKeyDown(App& app, HWND hwnd, WPARAM key);
 // searched last, at the match after (or before) the one it was closed on
 void searchInputRepeat(App& app, HWND hwnd, bool backward);
 void searchInputChar(App& app, HWND hwnd, wchar_t ch);
-bool searchInputMouseDown(App& app, HWND hwnd, float x, float y);
+bool searchInputMouseDown(App& app, HWND hwnd, float x, float y, bool fromTouch = false);
 bool searchInputMouseMove(App& app, float x, float y);
 void searchInputMouseUp(App& app);
 void renderSearchField(App& app, int field, const D2D1_RECT_F& textRect,

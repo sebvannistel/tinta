@@ -1,11 +1,31 @@
 # Changelog
 
-## [Unreleased]
+## [v4.3.0] - 2026-12-17
+
+Find patterns across your notes and replace text in a selection or the whole document.
 
 ### Added
+- Click `.*` or press `Ctrl+R` in Find or Replace to use regular expressions. Search the current document, other tabs, a folder or file names. In Replace, use `$1` through `$9` to reuse captured text. One undo restores every change from a regex Replace All.
+- Select text before opening Find or Replace to work within that selection. Clear **Selection** to search the whole document. Suggested by @a86022 (#366)
+
+### Changed
+- Ordinary searches are faster on long documents. Find still starts in literal mode, and F3 recalls the last search and its mode.
+- Building from source now requires Visual Studio 2022 and CMake 3.22 or later. RE2 and Abseil are included in the portable executable.
+
+### Fixed
+- Scroll the preview in both directions when the Markdown source fits on screen. Reported by @moleculemove (#369)
+- Open files again on older x64 processors without AVX. Reported by @2mrowman (#367)
+- Clicking a link no longer starts a text selection when the pointer moves. Reported by @kierenj (#368)
+
+## [v4.2.2] - 2026-12-15
+
+Adjust selections by touch, navigate long documents and read YAML properties in a table.
+
+### Added
+- Drag either end of a text selection with a finger, pinch to zoom documents, images and sheets, and move, resize or connect cards by touch. By @SHM-white (#359)
 - In reading view, use the mouse Back and Forward buttons or Alt+Left and Alt+Right after following a link within the same document. Suggested by @suhail-enosis ([discussion #338](https://github.com/oipoistar/tinta/discussions/338))
-- Turn off **Check for updates** in Settings → General to stop GitHub checks and clear the update notice. Microsoft Store installations keep using Store updates. Suggested by @triplem-adamknight ([discussion #353](https://github.com/oipoistar/tinta/discussions/353))
-- Turn on **Relaxed emphasis** in Settings → Appearance to read bold and italic text followed immediately by another word, as in `**说明（重要）**正文`. Suggested by @megayu (#360)
+- Turn off **Check for updates** in Settings → General to stop GitHub checks and clear the update notice. Microsoft Store installations keep using Store updates. Suggested by @triplem-adamknight ([discussion #353](https://github.com/oipoistar/tinta/discussions/353)) and @megayu (#364)
+- Bold and italic now work next to Chinese, Japanese and Korean text and punctuation without extra spaces, as in `これは**「重要」**です` and `**说明（重要）**正文`. Suggested by @megayu (#360)
 - Choose **Table** in Settings → Frontmatter to see all YAML properties with bold keys, wrapping values and multiline text. Suggested by @megayu (#362)
 - Collapse heading groups in Contents or expand and collapse the whole outline without folding the page. Suggested by @megayu (#363)
 

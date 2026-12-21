@@ -62,11 +62,45 @@ then press `Enter`. Use `Ctrl+click` on a file to open it in a new tab.
 Press `Ctrl+F` and type a phrase. Marks on the scrollbar show where it occurs.
 Press `F3` to continue the last search, even after closing the bar.
 
+Select text before pressing `Ctrl+F` or `Ctrl+H` to limit Find and Replace
+to that range. Clear **Selection** in the bar to include the whole document.
+Replace All changes every match in the chosen range, including spaces in
+Markdown headings. If Tinta cannot match a reading selection to a unique
+passage in the Markdown, select it in the editor and press `Ctrl+H` again.
+
 For a list of results, press `Ctrl+Shift+F` or click the list button in Find.
 The panel groups matches in this document by heading, then shows matches
 in other tabs and the current folder. Click a result to open the file at
 that line. Choose **File names only** to find a file without searching its
 contents. Close the panel to search just the current document again.
+
+### Regular expressions
+
+In Find or Replace, click `.*` or press `Ctrl+R` while typing in either field.
+A highlighted button means regex is on. A fresh Find starts in literal mode.
+`F3` recalls the last pattern and its mode.
+
+| Find | Replace with | Result |
+| --- | --- | --- |
+| `ticket-(\d+)` | `issue-$1` | Change `Ticket-17` to `issue-17` |
+| `^` | `> ` | Quote each line |
+| `[ \t]+$` | Leave empty | Remove trailing spaces and tabs |
+| `(\w+), (\w+)` | `$2 $1` | Change `Doe, Jane` to `Jane Doe` |
+
+Search ignores case by default. Start a pattern with `(?-i)` to match case.
+`^` and `$` mark line boundaries within the search range. Use `\n` for a
+line break or `(?s)` to let a dot span lines. Tinta uses
+[RE2 syntax](https://github.com/google/re2/wiki/Syntax). Lookaround,
+backreferences in the pattern and the byte matcher `\C` are unsupported.
+
+In a replacement, `$0` inserts the whole match and `$1` through `$9` insert
+captured groups. Use `$$` for a dollar sign, `\\` for a backslash, `\n` for
+a line break and `\t` for a tab. An invalid pattern or replacement leaves
+the text unchanged. One `Ctrl+Z` undoes a regex Replace All.
+
+The reader searches displayed text. Replace works on the current document’s
+Markdown source. The results panel can also search other files or their names,
+but Replace never writes to those files.
 
 ### Mouse and touch
 
@@ -74,9 +108,19 @@ Click the mouse wheel to start scrolling and move the pointer away from
 the mark to go faster. Move sideways on wide pages. A key, click or wheel
 turn stops scrolling. You can also hold the wheel down and drag.
 
-On a touchscreen, flick to scroll, double-tap to select a word or hold and
-drag to extend a selection. Lift your finger to open the menu. Use **Exit
-editing** in the application menu when you have no keyboard.
+On a touchscreen, flick to scroll and touch the page to stop it. Pinch to
+zoom a document, an open image or a [sheet](docs/sheets.md). In Source,
+swipe sideways to read long lines with word wrap off.
+
+Double-tap a word to select it, or hold and slide to select whole words.
+Drag either round handle to adjust the selection one character at a time.
+Hold a handle near the edge to keep scrolling. Lift after a hold or a
+handle drag to see the selection actions. Where available, **…** opens
+the full menu.
+
+Tap a text field in Source, Live, Find or Replace to request the Windows
+touch keyboard. Use **Exit editing** in the application menu to return
+to the reader without a keyboard.
 
 ## Edit and review
 
@@ -126,6 +170,16 @@ are disabled. This overrides `--edit` and your usual opening mode without
 changing file permissions.
 
 ## Work with documents
+
+### Emphasis in Chinese, Japanese and Korean
+
+Tinta recognizes asterisks next to Chinese, Japanese and Korean text and
+punctuation without extra spaces. For example, `これは**「重要」**です` makes
+`「重要」` bold, and `*说明：*正文` italicizes `说明：`.
+
+This works in every interface language. Only the characters beside the
+asterisks matter. In the same paragraph, `**Note:**text` and `*[0-9]*report.csv`
+keep their literal stars. Underscores follow the usual Markdown rules.
 
 ### Tables and diagrams
 
@@ -231,6 +285,7 @@ commands in the reader and type text in the editor. See
 | --- | --- |
 | `F` in the reader or `Ctrl+F` | Open Find |
 | `Enter` / `Shift+Enter` in Find | Next / previous match |
+| `Ctrl+R` in Find or Replace | Toggle regular expressions |
 | `F3` / `Shift+F3` | Next / previous match, including when Find is closed |
 | `Ctrl+Shift+F` | Search across tabs and the document’s folder |
 | `Ctrl+H` in the editor | Open Replace. `Tab` switches fields, `Enter` replaces one match and `Ctrl+Enter` replaces all |
@@ -288,7 +343,6 @@ settings to change in your existing file.
 | Whether an extra `Esc` quits | General → Exit with Esc | `escapeToExit=0` keeps the reader open |
 | Automatic update checks outside the Microsoft Store | General → Check for updates | `checkUpdates=0` turns them off |
 | Routine messages | Appearance → Show notifications | `showNotifications=0` mutes confirmations. Update alerts still appear when checks are on |
-| Emphasis next to punctuation | Appearance → Relaxed emphasis | `relaxedEmphasis=1` allows `**Note:**text` and `*说明：*正文`. Off by default |
 | YAML above the document | Frontmatter → Hidden, Strip or Table | `frontmatterShown=1` with `frontmatterTable=1` shows all fields in a table |
 | How single newlines appear in prose | Appearance → Strict line breaks | `strictLineBreaks=0` shows each newline, including in HTML and Word |
 | Whether long code lines wrap | Appearance → Wrap long lines in code blocks | `wrapCode=0` keeps one row per line |

@@ -21,10 +21,8 @@ shade, its edge and its cards can be judged against real content.
 | Page       | Groups                                 | Rows |
 |------------|----------------------------------------|-----:|
 | General    | Interface, Files and tabs, config files |   10 |
-| Appearance | Reading, Theme, Window                  |   11 |
+| Appearance | Reading, Theme, Window                  |   10 |
 | Editor     | Editing, External tools                 |    9 |
-
-Turn on **Relaxed emphasis** in Appearance. In **Note:**continued the stars should disappear immediately.
 
 On a standalone install, **Check for updates** sits under **Exit with Esc**.
 Switch it off and reopen this file. It should stay off. The Microsoft Store
@@ -42,7 +40,6 @@ build omits the switch, leaving nine rows in General.
 ; what the switches write
 [Settings]
 headingRules=1
-relaxedEmphasis=0
 showNotifications=1
 checkUpdates=0
 ```
