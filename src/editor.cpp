@@ -1507,7 +1507,22 @@ void performEditorSearch(App& app) {
 // searched again when it has changed, and the match that was current stays
 // so, or the next one after where it was
 void editorSearchRefresh(App& app) {
-    if (app.editorSearchRevision == app.editorTextRevision) return;
+    if (app.editorSearchRevision == app.editorTextRevision) {
+        // Follow a deliberate new selection in Replace. Wait for mouse-up so
+        // a drag does not rescan the document on every move. A click alone
+        // must never turn a scoped Replace All into a whole-document edit.
+        if (app.showSearch && app.searchReplaceMode && !app.searchActive &&
+            !app.editorSelecting && app.editorHasSelection &&
+            (app.searchScope.enabled || !app.searchScope.available())) {
+            const size_t a = editorSelMin(app), b = editorSelMax(app);
+            if (a < b && b <= app.editorText.size() &&
+                (a != app.searchScope.start || b != app.searchScope.end)) {
+                app.searchScope = {a, b, true};
+                performEditorSearch(app);
+            }
+        }
+        return;
+    }
     size_t was = 0;
     if (app.editorSearchCurrentIndex >= 0 && app.editorSearchCurrentIndex < (int)app.editorSearchMatches.size()) {
         was = app.editorSearchMatches[app.editorSearchCurrentIndex].startPos;
@@ -1831,6 +1846,7 @@ static void enterEditModeWithContent(App& app, const std::string& content,
     app.searchScope = {};  // rendered offsets cannot index the source
     app.hasSelection = false;
     app.searchPanelRestoreToc = false;
+    app.folderPreview = {};
     app.showFolderBrowser = false;
     app.folderBrowserAnimation = 0.0f;
     app.folderBrowserEditingPath = false;
@@ -2726,6 +2742,7 @@ void saveFileAs(App& app, HWND hwnd) {
         tabsInit(app);
         App::DocTab& tab = app.tabs[app.activeTab];
         tab.path = app.currentFile;
+        syncCurrentFolder(app, true);
         if (app.keepDeletedTabs) tab.viewerSource = app.sourceText;
         size_t slash = app.currentFile.find_last_of("/\\");
         tab.title = toWide(slash == std::string::npos
@@ -4855,6 +4872,9 @@ void handleEditorMouseUp(App& app, HWND hwnd, int x, int y) {
         ReleaseCapture();
         if (app.editorSelStart == app.editorSelEnd) {
             app.editorHasSelection = false;
+        } else if (app.showSearch && app.searchReplaceMode) {
+            editorSearchRefresh(app);
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
     }
 }
@@ -5141,6 +5161,19 @@ static void renderEditorScrollbar(App& app, float editorWidth) {
         app.brush);
 }
 
+// Render the saved range without making it an editable selection. A
+// replacement or a jump to a match moves the caret independently of it.
+static bool editorPaintSelection(const App& app, size_t& start, size_t& end) {
+    if (app.editorHasSelection) {
+        start = editorSelMin(app);
+        end = editorSelMax(app);
+    } else if (app.showSearch && app.searchScope.enabled) {
+        start = app.searchScope.start;
+        end = app.searchScope.end;
+    }
+    return start < end && end <= app.editorText.size();
+}
+
 // Soft-wrap rendering: each logical line spans editorRowStarts-many visual
 // rows; highlights and the caret come from DirectWrite hit testing on the
 // wrapped per-line layouts
@@ -5162,12 +5195,8 @@ static void renderEditorWrapped(App& app, float editorWidth) {
         D2D1_ANTIALIAS_MODE_ALIASED);
 
     size_t selMin = 0, selMax = 0;
-    if (app.editorHasSelection) {
-        selMin = editorSelMin(app);
-        selMax = editorSelMax(app);
-    }
+    const bool highlight = editorPaintSelection(app, selMin, selMax);
     // The marks are drawn where the words are now
-    if (app.showSearch) editorSearchRefresh(app);
     bool hasSearchMatches = app.showSearch && !app.searchQuery.empty() &&
                             !app.editorSearchMatches.empty();
     size_t searchScanIdx = 0;
@@ -5196,7 +5225,7 @@ static void renderEditorWrapped(App& app, float editorWidth) {
         editorDrawLineNumber(app, i, lineY, lineHeight, i == curLine);
 
         // Selection highlight
-        if (app.editorHasSelection && selMax > lineStart && selMin < lineStart + lineLen + 1) {
+        if (highlight && selMax > lineStart && selMin < lineStart + lineLen + 1) {
             size_t hlStart = (selMin > lineStart) ? selMin - lineStart : 0;
             size_t hlEnd = std::min(selMax - lineStart, lineLen);
             D2D1_COLOR_F selColor = themeSelectionColor(app.theme, D2D1::ColorF(0.2f, 0.4f, 0.9f, 0.35f));
@@ -5284,6 +5313,7 @@ static void renderEditorWrapped(App& app, float editorWidth) {
 void renderEditor(App& app, float editorWidth) {
     if (!app.editorTextFormat || app.editorLineStarts.empty()) return;
     sourceHighlightFrame(app);
+    if (app.showSearch) editorSearchRefresh(app);
 
     if (editorWrapOn(app)) {
         renderEditorWrapped(app, editorWidth);
@@ -5311,10 +5341,7 @@ void renderEditor(App& app, float editorWidth) {
 
     // Selection range
     size_t selMin = 0, selMax = 0;
-    if (app.editorHasSelection) {
-        selMin = editorSelMin(app);
-        selMax = editorSelMax(app);
-    }
+    const bool highlight = editorPaintSelection(app, selMin, selMax);
 
     size_t curLine = getLineFromPos(app, app.editorCursorPos);
 
@@ -5326,7 +5353,6 @@ void renderEditor(App& app, float editorWidth) {
 
     // Search match scanning index (both sorted by position, so we advance together)
     size_t searchScanIdx = 0;
-    if (app.showSearch) editorSearchRefresh(app);
     bool hasSearchMatches = app.showSearch && !app.searchQuery.empty() && !app.editorSearchMatches.empty();
 
     // Advance search scan index to first match that could overlap visible lines
@@ -5355,7 +5381,7 @@ void renderEditor(App& app, float editorWidth) {
         }
 
         // Selection highlight on this line
-        if (app.editorHasSelection && selMax > lineStart && selMin < lineStart + lineLen + 1) {
+        if (highlight && selMax > lineStart && selMin < lineStart + lineLen + 1) {
             size_t hlStart = (selMin > lineStart) ? selMin - lineStart : 0;
             size_t hlEnd = std::min(selMax - lineStart, lineLen + 1);
             float hlX1 = textBase + editorColToX(app, lineLayout, hlStart);
