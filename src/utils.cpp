@@ -270,6 +270,17 @@ void handleLinkClick(App& app) {
     }
 }
 
+bool markLinkVisited(App& app, const std::string& url) {
+    if (url.empty() || url[0] == '#' || url.rfind("tinta:", 0) == 0 || url.rfind("fileref-missing:", 0) == 0) {
+        return false;
+    }
+    if (!app.visitedLinks.insert(url).second) return false;
+    // Only its colour changes: the text keeps its place
+    app.layoutDirty = true;
+    if (app.hwnd) InvalidateRect(app.hwnd, nullptr, FALSE);
+    return true;
+}
+
 bool openClipboard(HWND hwnd, bool* held) {
     for (int attempt = 0; attempt < 10; ++attempt) {
         if (OpenClipboard(hwnd)) return true;
@@ -453,6 +464,11 @@ std::wstring absoluteFilePath(const std::string& path) {
     if (!length || length >= capacity) return {};
     full.resize(length);
     return full;
+}
+
+bool samePathText(std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() && (a.empty() ||
+        CompareStringOrdinal(a.data(), (int)a.size(), b.data(), (int)b.size(), TRUE) == CSTR_EQUAL);
 }
 
 void copyFilePath(App& app, HWND hwnd, const std::string& path) {

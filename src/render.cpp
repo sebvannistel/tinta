@@ -3129,7 +3129,14 @@ static void layoutCodeBlock(App& app, const ElementPtr& elem, float& y, float in
                     // key, so a relayout pass never enqueues twice.
                     plantumlEnsureQueue(app);
                     if (app.plantumlQueue) {
-                        app.plantumlQueue->request(elem->sourceOffset, key,
+                        // The queue coalesces edits by block. A preview at the
+                        // same offset must not supersede the document's job.
+                        size_t block = elem->sourceOffset;
+                        if (app.folderPreview.collecting) {
+                            app.folderPreview.pendingDiagrams.push_back(key);
+                            block = ~block;
+                        }
+                        app.plantumlQueue->request(block, key,
                                                    sourceWithPreamble, 0,
                                                    app.plantumlTool,
                                                    app.plantumlWorkRoot);
@@ -4020,6 +4027,8 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
     const std::string key = isUrl ? src : wideToUtf8(widePath);
     auto it = app.imageCache.find(key);
     if (it != app.imageCache.end()) {
+        if (app.folderPreview.collecting && it->second.pending)
+            app.folderPreview.pendingImages.push_back(key);
         app.touchImageCacheEntry(it->second);
         return it->second;
     }
@@ -4046,6 +4055,8 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
             failed.pending = false;
             failed.failed = true;
         }
+        if (app.folderPreview.collecting && app.imageCache.at(src).pending)
+            app.folderPreview.pendingImages.push_back(src);
         return app.imageCache[src];
     }
 
@@ -5849,6 +5860,13 @@ bool layoutBegin(App& app) {
     // On paper the page margins frame the text: no screen padding (#257)
     app.layoutIndent = app.printLayout ? 0.0f : 40.0f * scale;
     app.layoutMaxWidth = layoutWidth - app.layoutIndent * 2;
+    if (app.readerLines && !app.editMode && !app.printLayout) {
+        const float gap = app.foldSections ? 30.0f * scale : dpi(app, 8);
+        const float extra = std::clamp(dpi(app, 52) + gap - app.layoutIndent,
+                                       0.0f, std::max(0.0f, app.layoutMaxWidth - dpi(app, 80)));
+        app.layoutIndent += extra;
+        app.layoutMaxWidth -= extra;
+    }
     // A CSS theme's sheet, asked for each element as layout goes
     // (page_style.h); its (max-width) queries see the page's width
     page::begin(app, app.layoutMaxWidth / std::max(scale, 0.01f));
@@ -5913,6 +5931,8 @@ bool layoutBegin(App& app) {
     app.layoutComplete = false;
     app.contentWidth = layoutWidth;
     app.scrollAnchors.clear();
+    app.readerLineMarks.clear();
+    if (!app.readerLines) std::vector<App::ReaderLine>().swap(app.readerLineMarks);
     app.layoutTableSeq = 0;
     app.layoutDiagramSeq = 0;
     app.layoutFoldArrow = -1;
@@ -6011,6 +6031,15 @@ bool layoutStep(App& app, float targetY, int64_t budgetUs) {
         if (offset != SIZE_MAX && child->type != ElementType::Footnotes &&
             (app.scrollAnchors.empty() || app.scrollAnchors.back().sourceOffset < offset)) {
             app.scrollAnchors.push_back({offset, y});
+            // Only top-level blocks have numbers. Internal diagram anchors
+            // also participate in scroll sync but are not source blocks.
+            if (app.readerLines && !app.editMode && !app.printLayout && offset <= app.sourceText.size()) {
+                auto& marks = app.readerLineMarks;
+                const size_t from = marks.empty() ? 0 : marks.back().sourceOffset;
+                const unsigned line = marks.empty() ? 1 : marks.back().sourceLine;
+                const auto n = std::count(app.sourceText.begin() + from, app.sourceText.begin() + offset, '\n');
+                marks.push_back({offset, app.layoutTextRuns.size(), line + (unsigned)n, y});
+            }
         }
         float top = y;
         if (incremental && child->type == ElementType::CodeBlock) {

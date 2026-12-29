@@ -4,6 +4,8 @@
 #include "i18n.h"
 #include "keymap.h"
 #include "render.h"
+#include "reader_paint.h"
+#include "overlays.h"
 #include "sheet_ui.h"
 #include "sidepanels.h"
 #include "startpage.h"
@@ -674,6 +676,35 @@ void drawTextLayoutGdi(GdiFrame1Surface& surf, IDWriteTextLayout* layout,
     }
 }
 
+struct GdiReaderPainter final : ReaderPainter {
+    App& app;
+    GdiFrame1Surface& surf;
+    D2D1_COLOR_F bg;
+    float offset;
+    GdiReaderPainter(App& a, GdiFrame1Surface& s, D2D1_COLOR_F background, float dx = 0)
+        : app(a), surf(s), bg(background), offset(dx) {}
+
+    void fill(D2D1_RECT_F box, float r, D2D1_COLOR_F ink) override {
+        if (r > 0) surf.fillRoundedRect(box.left, box.top, box.right, box.bottom, r, ink);
+        else surf.fillRect(box.left, box.top, box.right, box.bottom, ink);
+    }
+    void label(const wchar_t* name, D2D1_RECT_F box, D2D1_COLOR_F ink) override {
+        auto* layout = panelLabelLayout(app, name, box);
+        if (!layout) return;
+        box.left += offset;
+        box.right += offset;
+        drawTextLayoutGdi(surf, layout, box.left, box.top, ink, bg, false, &box);
+        layout->Release();
+    }
+    void mark(D2D1_ELLIPSE dot, bool filled, D2D1_COLOR_F ink) override {
+        if (filled) surf.fillEllipse(dot.point.x, dot.point.y, dot.radiusX, dot.radiusY, ink);
+        else surf.drawEllipse(dot.point.x, dot.point.y, dot.radiusX, dot.radiusY, ink, 1);
+    }
+    void line(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_COLOR_F ink, float width) override {
+        surf.drawLine(a.x, a.y, b.x, b.y, ink, width);
+    }
+};
+
 std::shared_ptr<GdiFrame1Surface> getOrCreateSurface(App& app) {
     auto surf = std::static_pointer_cast<GdiFrame1Surface>(app.gdiFrame1State);
     if (!surf) {
@@ -1166,13 +1197,21 @@ void renderTablessStripGdi(App& app, GdiFrame1Surface& surf) {
     }
 
     app.tabHits.clear();
+    const auto files = filesButtonRect(app);
+    if (files.right > files.left) {
+        const float cx = (files.left + files.right) / 2;
+        const float u = dpi(app, 1);
+        surf.drawRoundedRect(cx - 8*u, centre - 6*u, cx + 8*u, centre + 6*u, 2*u, muted, 1.4f*u);
+        surf.drawLine(cx - 3*u, centre - 6*u, cx - 3*u, centre + 6*u, muted, 1.4f*u);
+        app.tabHits.push_back({files, -6});
+    }
 
     std::wstring title = L"Tinta";
     if (!app.tabs.empty() && !app.tabs[0].title.empty() && !startPageActive(app)) {
         title = app.tabs[0].title;
         if (app.unsavedNow()) title = L"* " + title;
     }
-    const float textLeft = std::max(iconCell + dpi(app, 4.0f),
+    const float textLeft = std::max(files.right + dpi(app, 4.0f),
                                     editRailWidth(app) + dpi(app, 8.0f));
     float textRight = textLeft;
     const float maxRight = titleDragRect(app).left;
@@ -1186,7 +1225,7 @@ void renderTablessStripGdi(App& app, GdiFrame1Surface& surf) {
             availW, std::max(1.0f, stripH - topY), &layout);
         if (layout) {
             const D2D1_RECT_F clip = D2D1::RectF(textLeft, topY, textLeft + availW, stripH);
-            drawTextLayoutGdi(surf, layout, textLeft, topY, muted, stripBg, false, &clip);
+            drawTextLayoutGdi(surf, layout, textLeft, topY, startPageActive(app) ? muted : text, stripBg, false, &clip);
             DWRITE_TEXT_METRICS tm{};
             layout->GetMetrics(&tm);
             textRight += std::min(tm.width, availW);
@@ -1194,10 +1233,10 @@ void renderTablessStripGdi(App& app, GdiFrame1Surface& surf) {
         }
     }
 
-    float nextX = textRight + dpi(app, 10.0f);
-    if (!startPageActive(app)) {
+    const auto buttons = tablessButtons(app, textLeft, textRight, maxRight);
+    if (buttons.closeX >= 0) {
         const float cbSize = dpi(app, 20.0f);
-        const float cbX = std::min(nextX, maxRight - dpi(app, 38.0f) - cbSize - dpi(app, 6.0f));
+        const float cbX = buttons.closeX;
         const float cbY = centre - cbSize * 0.5f;
         const D2D1_RECT_F cb = D2D1::RectF(cbX, cbY, cbX + cbSize, cbY + cbSize);
         const bool closeHover = app.mouseX >= cb.left && app.mouseX <= cb.right &&
@@ -1216,12 +1255,11 @@ void renderTablessStripGdi(App& app, GdiFrame1Surface& surf) {
         hit.hasClose = true;
         hit.contextRect = D2D1::RectF(textLeft, 0.0f, cb.right, stripH);
         app.tabHits.push_back(hit);
-        nextX = cb.right + dpi(app, 6.0f);
     }
 
     // + new-tab button
-    {
-        const float plusX = std::min(nextX, maxRight - dpi(app, 38.0f));
+    if (buttons.plusX >= 0) {
+        const float plusX = buttons.plusX;
         const float plusSize = dpi(app, 28.0f);
         const float plusY = centre - plusSize * 0.5f;
         const D2D1_RECT_F plusRect = D2D1::RectF(plusX, plusY, plusX + plusSize, plusY + plusSize);
@@ -1280,6 +1318,20 @@ void renderTablessStripGdi(App& app, GdiFrame1Surface& surf) {
         }
     }
 
+    // Match the half-filled theme button on the first frame.
+    if (const auto r = themeButtonRect(app); r.right > r.left) {
+        const float cx = (r.left + r.right) / 2;
+        const float radius = dpi(app, 7);
+        auto glyph = text;
+        glyph.a = 0.65f;
+        surf.fillEllipse(cx, centre, radius, radius, glyph);
+        surf.fillRect(cx, centre - radius, cx + radius, centre + radius, stripBg);
+        surf.drawEllipse(cx, centre, radius, radius, glyph, dpi(app, 1.3f));
+        App::TabHit hit;
+        hit.rect = r;
+        hit.index = -5;
+        app.tabHits.push_back(hit);
+    }
     // Always-on-top pushpin
     {
         const D2D1_RECT_F r = pinButtonRect(app);
@@ -1372,7 +1424,8 @@ bool gdiFrame1CanPaint(const App& app) {
     if (app.hoveredCodeBlock >= 0 || app.hoveredTable >= 0 || app.hoveredFold >= 0 ||
         app.tabHoverCardTab >= 0 || app.linkPeekActive || app.appMenuHover || app.appMenuPressed) return false;
     if (!app.frontmatterOverflow.empty() || !app.hoveredLink.empty() || app.inspector) return false;
-    if (tabStripVisible(app) || documentViewportX(app) > 0.0f) return false;
+    if (tabStripVisible(app) || app.tabs.size() > 1 ||
+        (documentViewportX(app) > 0.0f && !verticalTabsVisible(app))) return false;
 
     if (!startPageActive(app)) {
         // Emoji are Direct2D's to draw (see sawColorGlyphs). A document with
@@ -1439,6 +1492,7 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
     }
 
     const float documentWidth = documentViewportWidth(app);
+    const float viewportX = documentViewportX(app);
     const float maxScrollX = std::max(0.0f, app.contentWidth - documentWidth);
     const float maxScrollY = std::max(0.0f, app.contentHeight - (float)app.height);
     app.scrollX = std::max(0.0f, std::min(app.scrollX, maxScrollX));
@@ -1472,6 +1526,7 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
         const float viewportBottom = app.scrollY + (float)app.height;
         const float viewportLeft = app.scrollX;
         const float viewportRight = app.scrollX + documentWidth;
+        const float offsetX = viewportX - app.scrollX;
         const float cullMargin = 100.0f;
 
         for (const auto& rect : app.layoutRects) {
@@ -1479,9 +1534,9 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
                 rect.rect.top > viewportBottom + cullMargin) continue;
             if (rect.rect.right < viewportLeft - cullMargin ||
                 rect.rect.left > viewportRight + cullMargin) continue;
-            const float l = rect.rect.left - app.scrollX;
+            const float l = rect.rect.left + offsetX;
             const float t = rect.rect.top - app.scrollY;
-            const float r = rect.rect.right - app.scrollX;
+            const float r = rect.rect.right + offsetX;
             const float b = rect.rect.bottom - app.scrollY;
             if (rect.color.a > 0.0f) {
                 if (rect.radius > 0.0f) surf->fillRoundedRect(l, t, r, b, rect.radius, rect.color);
@@ -1502,9 +1557,9 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
                 shape.rect.top > viewportBottom + cullMargin ||
                 shape.rect.right < viewportLeft - cullMargin ||
                 shape.rect.left > viewportRight + cullMargin) continue;
-            const float l = shape.rect.left - app.scrollX;
+            const float l = shape.rect.left + offsetX;
             const float t = shape.rect.top - app.scrollY;
-            const float r = shape.rect.right - app.scrollX;
+            const float r = shape.rect.right + offsetX;
             const float b = shape.rect.bottom - app.scrollY;
             if (shape.type == App::LayoutShapeType::Ellipse) {
                 const float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f;
@@ -1539,7 +1594,7 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
                 run.bounds.left > viewportRight + cullMargin) continue;
             app.noteTextDrawn(run);
             drawTextLayoutGdi(*surf, run.layout,
-                              run.pos.x - app.scrollX, run.pos.y - app.scrollY,
+                              run.pos.x + offsetX, run.pos.y - app.scrollY,
                               run.color, pageBg, true);
             if (surf->sawColorGlyphs) {
                 // Nothing of this frame was shown yet: Direct2D draws it whole
@@ -1554,11 +1609,16 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
             const float minY = std::min(line.p1.y, line.p2.y);
             const float maxY = std::max(line.p1.y, line.p2.y);
             if (maxY < viewportTop - cullMargin || minY > viewportBottom + cullMargin) continue;
-            surf->drawLine(line.p1.x - app.scrollX, line.p1.y - app.scrollY,
-                           line.p2.x - app.scrollX, line.p2.y - app.scrollY,
+            surf->drawLine(line.p1.x + offsetX, line.p1.y - app.scrollY,
+                           line.p2.x + offsetX, line.p2.y - app.scrollY,
                            line.color, line.stroke);
             app.drawCalls++;
         }
+    }
+
+    if (app.readerLines && !startPageActive(app)) {
+        GdiReaderPainter painter(app, *surf, pageBg, viewportX);
+        paintReaderLines(app, painter);
     }
 
     // Scrollbars
@@ -1570,8 +1630,8 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
         const float sbWidth = (app.scrollbarHovered || app.scrollbarDragging) ? dpi(app, 10.0f) : dpi(app, 6.0f);
         const float sbAlpha = (app.scrollbarHovered || app.scrollbarDragging) ? 0.5f : 0.3f;
         const float sbInset = dpi(app, 4.0f);
-        surf->fillRoundedRect(documentWidth - sbWidth - sbInset, vBar.thumbStart,
-                              documentWidth - sbInset, vBar.thumbStart + vBar.thumbLength,
+        surf->fillRoundedRect(viewportX + documentWidth - sbWidth - sbInset, vBar.thumbStart,
+                              viewportX + documentWidth - sbInset, vBar.thumbStart + vBar.thumbLength,
                               3.0f, D2D1::ColorF(sbColorValue, sbColorValue, sbColorValue, sbAlpha));
         app.drawCalls++;
     }
@@ -1579,11 +1639,20 @@ bool gdiFrame1Render(App& app, HDC paintDc) {
         const ScrollbarGeometry hBar = documentScrollbarH(app);
         const float sbHeight = (app.hScrollbarHovered || app.hScrollbarDragging) ? dpi(app, 10.0f) : dpi(app, 6.0f);
         const float sbAlpha = (app.hScrollbarHovered || app.hScrollbarDragging) ? 0.5f : 0.3f;
-        const float sbX = hBar.thumbStart - documentViewportX(app);
+        const float sbX = hBar.thumbStart;
         surf->fillRoundedRect(sbX, (float)app.height - sbHeight - dpi(app, 4.0f),
                               sbX + hBar.thumbLength, (float)app.height - dpi(app, 4.0f),
                               3.0f, D2D1::ColorF(sbColorValue, sbColorValue, sbColorValue, sbAlpha));
         app.drawCalls++;
+    }
+
+    if (verticalTabsVisible(app)) {
+        GdiReaderPainter painter(app, *surf, promptChipSurface(app));
+        paintVerticalTabs(app, painter);
+        const float edge = std::floor(viewportX);
+        auto ink = themeUiText(app.theme);
+        ink.a = 0.10f;
+        surf->fillRect(edge - 1, chromeTopHeight(app), edge, (float)app.height, themeUiBorder(app.theme, ink));
     }
 
     // Tabless title bar above page

@@ -60,6 +60,8 @@ std::string composeFontCss(const std::string& style);
 std::wstring codeCopyText(const std::wstring& code);
 // Resolve UTF-8 document paths without a MAX_PATH-sized buffer (#203).
 std::wstring absoluteFilePath(const std::string& path);
+// Compare normalized Windows paths or individual components independent of the CRT locale.
+bool samePathText(std::wstring_view a, std::wstring_view b);
 void copyFilePath(App& app, HWND hwnd, const std::string& path);
 void extractText(const ElementPtr& elem, std::wstring& out);
 
@@ -70,5 +72,10 @@ void scrollToHeadingY(App& app, float headingY);
 bool documentTargetY(App& app, const std::string& id, float& y);
 bool scrollToHeadingId(App& app, const std::string& id);
 void handleLinkClick(App& app);
+// A link clicked that leaves the page (a web address, a file, a note) is
+// visited from now on, and the page is laid out again in its new colour.
+// A jump inside the page, a missing file's offer and Tinta's own chips are
+// not. True when it was not visited before.
+bool markLinkVisited(App& app, const std::string& url);
 
 #endif // TINTA_UTILS_H

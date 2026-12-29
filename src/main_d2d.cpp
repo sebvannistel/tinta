@@ -192,6 +192,7 @@ void render(App& app, HDC paintDc) {
         app.renderTarget->Clear(app.theme.background);
         renderSheet(app);
         if (app.showFolderBrowser) renderFolderBrowser(app);
+        else if (verticalTabsVisible(app)) renderVerticalTabs(app);
         renderChromeAndEnd(app);
         return;
     }
@@ -622,6 +623,8 @@ render_document:
     // the rest go (#340): scrolling through it does not add up
     restFarTextLayouts(app);
 
+    if (app.readerLines) renderReaderLines(app);
+
     // Fold arrows in the margin beside headings (#316)
     renderFoldArrows(app, viewportTop, viewportBottom);
 
@@ -875,7 +878,7 @@ render_document:
         KillTimer(app.hwnd, TIMER_SIDE_PANEL_SCROLLBARS);
         app.panelScrollbarTimerActive = false;
     }
-    const bool quietScrollbars = !app.editMode && (contentsSlotOpen(app) || app.showFolderBrowser);
+    const bool quietScrollbars = !app.editMode && (contentsSlotOpen(app) || browserSlotOpen(app));
 
     // Scrollbar color: dark on light themes, light on dark themes
     float sbColorValue = app.theme.isDark ? 1.0f : 0.0f;
@@ -1081,6 +1084,7 @@ render_document:
     // Render overlays (search overlay handled separately for edit mode)
     if (app.showSearch && !app.editMode) renderSearchOverlay(app);
     if (app.showFolderBrowser) renderFolderBrowser(app);
+    else if (verticalTabsVisible(app)) renderVerticalTabs(app);
     // The Contents slot: the outline, or the search results (#246)
     if (app.showSearchPanel) renderSearchPanel(app);
     else if (app.showToc) renderToc(app);
@@ -1315,6 +1319,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KILLFOCUS:
+            if (app && app->showThemeChooser && app->quickThemeMenu) {
+                closeThemeChooser(*app);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             if (app) app->touch.handles = TouchTarget::None;
             if (app) touchCancel(*app, hwnd);
             if (app) tabHoverCardDismiss(*app, hwnd);
@@ -1411,6 +1419,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_CLOSE:
+            if (app && app->showThemeChooser) closeThemeChooser(*app);
             if (app) tableEditCommit(*app);
             if (app) sheetLeave(*app);
             // A print preview puts the editor aside: closed first, what
@@ -1651,6 +1660,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_MOUSELEAVE:
             if (app && GetCapture() != hwnd) {
+                if (app->showThemeChooser) restoreThemePreview(*app);
                 app->mouseX = app->mouseY = -1;
                 app->scrollbarHovered = app->hScrollbarHovered = false;
                 // The Read button fades out and the seam hairline dims (#245)
@@ -1746,7 +1756,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_TIMER:
             if (wParam == TIMER_SIDE_PANEL_SCROLLBARS && app) {
                 InvalidateRect(hwnd, nullptr, FALSE);
-                if (app->editMode || app->showPrintPreview || (!contentsSlotOpen(*app) && !app->showFolderBrowser)) {
+                if (app->editMode || app->showPrintPreview || (!contentsSlotOpen(*app) && !browserSlotOpen(*app))) {
                     KillTimer(hwnd, TIMER_SIDE_PANEL_SCROLLBARS);
                     app->panelScrollbarTimerActive = false;
                 }
@@ -1792,6 +1802,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (wParam == TIMER_IMAGE_REFLOW && app) {
                 // One relayout for however many images arrived since armed
                 KillTimer(hwnd, TIMER_IMAGE_REFLOW);
+                refreshFolderPreview(*app);
                 app->layoutDirty = true;
                 // Notes on a sheet that show the new image draw again
                 sheetImagesArrived(*app);
@@ -1969,6 +1980,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 settings.readingWidthPct = app->readingWidthPct;
                 settings.zenWidthPct = app->zenWidthPct;
+                settings.readerLines = app->readerLines;
+                settings.verticalTabs = app->verticalTabs;
                 settings.headingRules = app->headingRules;
                 settings.wrapCode = app->wrapCode;
                 settings.searchNamesOnly = app->searchNamesOnly;
@@ -2240,6 +2253,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     app.editHintsShown = savedSettings.editHintsShown;
     app.readingWidthPct = savedSettings.readingWidthPct;
     app.zenWidthPct = savedSettings.zenWidthPct;
+    app.readerLines = savedSettings.readerLines;
+    app.verticalTabs = savedSettings.verticalTabs;
     app.headingRules = savedSettings.headingRules;
     app.wrapCode = savedSettings.wrapCode;
     app.searchNamesOnly = savedSettings.searchNamesOnly;
