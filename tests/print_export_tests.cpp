@@ -948,7 +948,27 @@ void documentName(App& app) {
     const std::string title = "(\xFE\xFF" + utf16(name) + ")";
     size_t at = plain.rfind("/Title");
     if (at != std::string::npos) at = plain.find('(', at);
-    check(at != std::string::npos && plain.compare(at, title.size(), title) == 0, "the PDF's title is the file's name and nothing else");
+    const bool titled = at != std::string::npos && plain.compare(at, title.size(), title) == 0;
+    check(titled, "the PDF's title is the file's name and nothing else");
+    if (!titled) {
+        // What the printer wrote instead, byte for byte: it differs between
+        // versions of Windows
+        const auto show = [&](const char* key, size_t length) {
+            size_t found = 0;
+            for (size_t from = pdf.find(key); from != std::string::npos; from = pdf.find(key, from + 1), ++found) {
+                std::cerr << "  " << key << " at " << from << " of " << pdf.size() << ": ";
+                for (unsigned char c : pdf.substr(from, length)) {
+                    if (c >= 0x20 && c < 0x7F) std::cerr << (char)c;
+                    else std::cerr << '<' << "0123456789ABCDEF"[c >> 4] << "0123456789ABCDEF"[c & 15] << '>';
+                }
+                std::cerr << '\n';
+            }
+            if (!found) std::cerr << "  no " << key << " in the PDF's " << pdf.size() << " bytes\n";
+        };
+        show("/Title", 160);
+        show("/Info", 40);
+        show("/Producer", 80);
+    }
     // The first folders are what the old title kept of a long path
     const std::wstring path = dir.wstring();
     check(plain.find(utf16(path.substr(0, 12))) == std::string::npos && plain.find(utf16(folder)) == std::string::npos,
